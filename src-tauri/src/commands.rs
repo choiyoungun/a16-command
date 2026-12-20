@@ -46,9 +46,11 @@ pub async fn bootstrap(app: AppHandle) -> Result<BootstrapPayload, String> {
     blocking(move || {
         let state = app.state::<AppState>();
         let gigabyte = state.gigabyte_wmi_present();
+        let config = state.config.lock().clone();
+        let mode = *state.current_mode.lock();
         BootstrapPayload {
-            config: state.config.lock().clone(),
-            mode: *state.current_mode.lock(),
+            config,
+            mode,
             wmi: state.wmi.status(),
             hid: state.rgb_status(),
             hardware: state.cim.hardware(gigabyte),
