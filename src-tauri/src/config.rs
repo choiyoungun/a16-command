@@ -170,7 +170,7 @@ fn registry(action: &str) -> std::process::Command {
     cmd
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_autostart() -> bool {
     #[cfg(windows)]
     return registry("query").output().is_ok_and(|o| o.status.success());
@@ -178,7 +178,7 @@ pub fn get_autostart() -> bool {
     false
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_autostart(
     state: tauri::State<'_, crate::state::AppState>,
     enabled: bool,

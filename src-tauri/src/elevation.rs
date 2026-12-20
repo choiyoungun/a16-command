@@ -59,12 +59,12 @@ fn status() -> ElevationStatus {
     }
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_elevation_status() -> ElevationStatus {
     status()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn is_no_uac_launcher_installed() -> bool {
     no_uac_launcher_installed()
 }

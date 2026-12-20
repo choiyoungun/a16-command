@@ -78,7 +78,7 @@ impl CimClient {
                 .tx
                 .lock()
                 .ok()
-                .and_then(|s| s.send(CimRequest::Hardware { gigabyte_wmi, reply: tx }).ok())
+                .and_then(|s| s.try_send(CimRequest::Hardware { gigabyte_wmi, reply: tx }).ok())
                 .is_some()
             {
                 if let Ok(snapshot) = rx.recv_timeout(std::time::Duration::from_secs(8)) {
@@ -101,7 +101,7 @@ impl CimClient {
                 .tx
                 .lock()
                 .ok()
-                .and_then(|s| s.send(CimRequest::Drivers { reply: tx }).ok())
+                .and_then(|s| s.try_send(CimRequest::Drivers { reply: tx }).ok())
                 .is_some()
             {
                 if let Ok(rows) = rx.recv_timeout(std::time::Duration::from_secs(12)) {

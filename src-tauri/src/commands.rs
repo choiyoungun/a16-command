@@ -12,7 +12,12 @@ use crate::telemetry::{poll_telemetry, TelemetrySnapshot};
 use crate::updater::{self, UpdateCheck};
 use crate::wmi_acpi::WmiStatus;
 use serde::Serialize;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
+
+// Tauri 2 runs non-async commands on the main (UI) thread. Every command that
+// touches WMI/CIM workers, HID, powercfg, nvidia-smi, tasklist or the network
+// is therefore declared "async" and executed on the blocking thread pool, so a
+// slow or failing hardware call can never freeze the WebView2 window.
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -26,49 +31,75 @@ pub struct BootstrapPayload {
     pub platform: String,
 }
 
-#[tauri::command]
-pub fn bootstrap(state: State<AppState>) -> BootstrapPayload {
-    let gigabyte = state.gigabyte_wmi_present();
-    BootstrapPayload {
-        config: state.config.lock().clone(),
-        mode: *state.current_mode.lock(),
-        wmi: state.wmi.status(),
-        hid: state.rgb_status(),
-        hardware: state.cim.hardware(gigabyte),
-        version: updater::current_version(),
-        platform: std::env::consts::OS.to_string(),
-    }
+async fn blocking<T, F>(job: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    tauri::async_runtime::spawn_blocking(job)
+        .await
+        .map_err(|err| format!("background task failed: {err}"))
 }
 
-#[tauri::command]
-pub fn get_telemetry(state: State<AppState>) -> TelemetrySnapshot {
-    if state.detect_resume_jump() {
-        state.handle_resume();
-    }
-    state.maybe_auto_switch_power_source();
-    let mode = *state.current_mode.lock();
-    poll_telemetry(&state.wmi, mode)
+#[tauri::command(async)]
+pub async fn bootstrap(app: AppHandle) -> Result<BootstrapPayload, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        let gigabyte = state.gigabyte_wmi_present();
+        BootstrapPayload {
+            config: state.config.lock().clone(),
+            mode: *state.current_mode.lock(),
+            wmi: state.wmi.status(),
+            hid: state.rgb_status(),
+            hardware: state.cim.hardware(gigabyte),
+            version: updater::current_version(),
+            platform: std::env::consts::OS.to_string(),
+        }
+    })
+    .await
 }
 
-#[tauri::command]
-pub fn set_mode(state: State<AppState>, mode: PerfMode) -> AppResult<PerfMode> {
-    state.apply_mode(mode)?;
-    Ok(mode)
+#[tauri::command(async)]
+pub async fn get_telemetry(app: AppHandle) -> Result<TelemetrySnapshot, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        if state.detect_resume_jump() {
+            state.handle_resume();
+        }
+        state.maybe_auto_switch_power_source();
+        let mode = *state.current_mode.lock();
+        poll_telemetry(&state.wmi, mode)
+    })
+    .await
 }
 
-#[tauri::command]
-pub fn get_diagnostics(state: State<AppState>) -> DiagnosticsSnapshot {
-    read_diagnostics(&state.wmi)
+#[tauri::command(async)]
+pub async fn set_mode(app: AppHandle, mode: PerfMode) -> Result<PerfMode, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        state.apply_mode(mode).map_err(|err| err.to_string())?;
+        Ok(mode)
+    })
+    .await?
 }
 
-#[tauri::command]
-pub fn get_hid_status(state: State<AppState>) -> HidStatus {
-    state.rgb_status()
+#[tauri::command(async)]
+pub async fn get_diagnostics(app: AppHandle) -> Result<DiagnosticsSnapshot, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        read_diagnostics(&state.wmi)
+    })
+    .await
 }
 
-#[tauri::command]
-pub fn set_rgb(state: State<AppState>, request: RgbRequest) -> Result<HidStatus, String> {
-    state.set_rgb(request)
+#[tauri::command(async)]
+pub async fn get_hid_status(app: AppHandle) -> Result<HidStatus, String> {
+    blocking(move || app.state::<AppState>().rgb_status()).await
+}
+
+#[tauri::command(async)]
+pub async fn set_rgb(app: AppHandle, request: RgbRequest) -> Result<HidStatus, String> {
+    blocking(move || app.state::<AppState>().set_rgb(request)).await?
 }
 
 #[tauri::command]
@@ -127,72 +158,89 @@ pub fn poll_interval_ms(state: State<AppState>) -> u64 {
     }
 }
 
-#[tauri::command]
-pub fn get_power() -> PowerSnapshot {
-    power::snapshot()
+#[tauri::command(async)]
+pub async fn get_power() -> Result<PowerSnapshot, String> {
+    blocking(power::snapshot).await
 }
 
-#[tauri::command]
-pub fn set_power_plan(guid: String) -> Result<PowerSnapshot, String> {
-    power::set_active_plan(&guid)?;
-    Ok(power::snapshot())
+#[tauri::command(async)]
+pub async fn set_power_plan(guid: String) -> Result<PowerSnapshot, String> {
+    blocking(move || {
+        power::set_active_plan(&guid)?;
+        Ok(power::snapshot())
+    })
+    .await?
 }
 
-#[tauri::command]
-pub fn set_processor_power(
+#[tauri::command(async)]
+pub async fn set_processor_power(
     max_ac: u32,
     max_dc: u32,
     boost_ac: u32,
     boost_dc: u32,
 ) -> Result<PowerSnapshot, String> {
-    power::set_processor(max_ac, max_dc, boost_ac, boost_dc)?;
-    Ok(power::snapshot())
+    blocking(move || {
+        power::set_processor(max_ac, max_dc, boost_ac, boost_dc)?;
+        Ok(power::snapshot())
+    })
+    .await?
 }
 
-#[tauri::command]
-pub fn set_power_timeouts(
+#[tauri::command(async)]
+pub async fn set_power_timeouts(
     display_ac: u32,
     display_dc: u32,
     sleep_ac: u32,
     sleep_dc: u32,
 ) -> Result<PowerSnapshot, String> {
-    power::set_timeouts(display_ac, display_dc, sleep_ac, sleep_dc)?;
-    Ok(power::snapshot())
+    blocking(move || {
+        power::set_timeouts(display_ac, display_dc, sleep_ac, sleep_dc)?;
+        Ok(power::snapshot())
+    })
+    .await?
 }
 
-#[tauri::command]
-pub fn get_hardware(state: State<AppState>) -> HardwareSnapshot {
-    state.cim.hardware(state.gigabyte_wmi_present())
+#[tauri::command(async)]
+pub async fn get_hardware(app: AppHandle) -> Result<HardwareSnapshot, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        state.cim.hardware(state.gigabyte_wmi_present())
+    })
+    .await
 }
 
-#[tauri::command]
-pub fn set_gpu_power_limit(watts: u32) -> Result<GpuTelemetry, String> {
-    nvidia::set_power_limit(watts)
+#[tauri::command(async)]
+pub async fn set_gpu_power_limit(watts: u32) -> Result<GpuTelemetry, String> {
+    blocking(move || nvidia::set_power_limit(watts)).await?
 }
 
-#[tauri::command]
-pub fn reset_gpu_power_limit() -> Result<GpuTelemetry, String> {
-    nvidia::reset_power_limit()
+#[tauri::command(async)]
+pub async fn reset_gpu_power_limit() -> Result<GpuTelemetry, String> {
+    blocking(nvidia::reset_power_limit).await?
 }
 
-#[tauri::command]
-pub fn get_drivers(state: State<AppState>) -> DriverCenterSnapshot {
-    drivers::scan(&state.cim, state.gigabyte_wmi_present())
+#[tauri::command(async)]
+pub async fn get_drivers(app: AppHandle) -> Result<DriverCenterSnapshot, String> {
+    blocking(move || {
+        let state = app.state::<AppState>();
+        drivers::scan(&state.cim, state.gigabyte_wmi_present())
+    })
+    .await
 }
 
-#[tauri::command]
-pub fn open_system_target(kind: String) -> Result<(), String> {
-    drivers::open_windows_settings(&kind)
+#[tauri::command(async)]
+pub async fn open_system_target(kind: String) -> Result<(), String> {
+    blocking(move || drivers::open_windows_settings(&kind)).await?
 }
 
-#[tauri::command]
-pub fn check_updates() -> UpdateCheck {
-    updater::check_for_updates()
+#[tauri::command(async)]
+pub async fn check_updates() -> Result<UpdateCheck, String> {
+    blocking(updater::check_for_updates).await
 }
 
-#[tauri::command]
-pub fn apply_update(app: AppHandle, download_url: String) -> Result<(), String> {
-    updater::apply_update(&download_url)?;
+#[tauri::command(async)]
+pub async fn apply_update(app: AppHandle, download_url: String) -> Result<(), String> {
+    blocking(move || updater::apply_update(&download_url)).await??;
     app.exit(0);
     Ok(())
 }
