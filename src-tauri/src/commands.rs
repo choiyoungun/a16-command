@@ -46,7 +46,8 @@ pub fn get_telemetry(state: State<AppState>) -> TelemetrySnapshot {
         state.handle_resume();
     }
     state.maybe_auto_switch_power_source();
-    poll_telemetry(&state.wmi)
+    let mode = *state.current_mode.lock();
+    poll_telemetry(&state.wmi, mode)
 }
 
 #[tauri::command]
@@ -71,12 +72,15 @@ pub fn set_rgb(state: State<AppState>, request: RgbRequest) -> Result<HidStatus,
 }
 
 #[tauri::command]
-pub fn set_language(state: State<AppState>, language: String) -> AppResult<AppConfig> {
+pub fn set_language(app: AppHandle, state: State<AppState>, language: String) -> AppResult<AppConfig> {
     {
         let mut cfg = state.config.lock();
         cfg.language = if language == "en" { "en".into() } else { "ko".into() };
     }
     state.persist()?;
+    if let Err(err) = crate::tray::refresh_menu(&app) {
+        log::warn!("tray menu: {err}");
+    }
     Ok(state.config.lock().clone())
 }
 

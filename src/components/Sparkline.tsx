@@ -1,66 +1,84 @@
-export interface Sample {
-  cpu: number | null;
-  gpu: number | null;
-  power: number | null;
-}
-
-function pathFor(values: Array<number | null>, max: number, height: number, width: number): string {
-  if (values.length === 0) return "";
-  return values
-    .map((value, index) => {
-      const x = (index / Math.max(values.length - 1, 1)) * width;
-      const y = height - ((value ?? 0) / max) * height;
-      return `${index === 0 ? "M" : "L"}${x.toFixed(1)} ${y.toFixed(1)}`;
+import { useState } from "react";
+const tones = { cpu: "#42e7d3", gpu: "#ff9448", power: "#a996ff" };
+type Key = keyof typeof tones;
+export type Sample = Record<Key, number | null> & { time: number };
+export function Sparkline({
+  samples,
+  labels,
+  current,
+  peak,
+}: {
+  samples: Sample[];
+  labels: Record<Key, string>;
+  current: string;
+  peak: string;
+}) {
+  const [cursor, set] = useState<number | null>(null);
+  const [focus, highlight] = useState<Key | null>(null);
+  const end = samples.at(-1)?.time ?? 0;
+  const x = (s: Sample) => 600 - (end - s.time) / 100;
+  const selected =
+    cursor === null
+      ? samples.at(-1)
+      : samples.reduce<Sample | undefined>(
+          (a, b) => (!a || Math.abs(x(b) - cursor) < Math.abs(x(a) - cursor) ? b : a),
+          undefined,
+        );
+  const series = (Object.keys(tones) as Key[])
+    .map((k) => {
+      const data = samples.filter((s) => s[k] != null);
+      return { k, data, high: Math.max(...data.map((s) => s[k] ?? 0)) };
     })
-    .join(" ");
-}
-
-function stats(values: Array<number | null>) {
-  const nums = values.filter((v): v is number => v != null);
-  if (!nums.length) return { min: "—", max: "—", current: "—" };
-  return {
-    min: Math.min(...nums).toFixed(0),
-    max: Math.max(...nums).toFixed(0),
-    current: nums[nums.length - 1].toFixed(0),
-  };
-}
-
-export function Sparkline({ samples, labels }: { samples: Sample[]; labels: { cpu: string; gpu: string; power: string } }) {
-  const width = 640;
-  const height = 140;
-  const cpu = samples.map((s) => s.cpu);
-  const gpu = samples.map((s) => s.gpu);
-  const power = samples.map((s) => s.power);
-  const cpuPath = pathFor(cpu, 100, height, width);
-  const gpuPath = pathFor(gpu, 100, height, width);
-  const powerPath = pathFor(power, 120, height, width);
-  const cpuStats = stats(cpu);
-  const gpuStats = stats(gpu);
-  const powerStats = stats(power);
+    .filter((s) => s.data.length);
+  const max = Math.max(100, ...series.map((s) => s.high)) * 1.1;
   return (
-    <section className="panel spark">
-      <svg viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="none">
-        {[0.25, 0.5, 0.75].map((g) => (
-          <line key={g} x1="0" x2={width} y1={height * g} y2={height * g} className="spark-grid" />
+    <div className="spark panel">
+      <div className="legend">
+        {series.map(({ k, high }) => (
+          <span
+            key={k}
+            style={{ color: tones[k] }}
+            onMouseEnter={() => highlight(k)}
+            onMouseLeave={() => highlight(null)}
+          >
+            {labels[k]} · {cursor === null ? current : "−" + Math.round((end - (selected?.time ?? end)) / 1000) + "s"}{" "}
+            {selected?.[k]?.toFixed(0) ?? "—"} / {peak} {high.toFixed(0)} {k === "power" ? "W" : "°C"}
+          </span>
         ))}
-        {cpuPath.startsWith("M") && (
-          <path d={`${cpuPath} L${width} ${height} L0 ${height} Z`} className="spark-area cpu" />
-        )}
-        {cpuPath.startsWith("M") && <path d={cpuPath} className="spark-line cpu" />}
-        {gpuPath.startsWith("M") && <path d={gpuPath} className="spark-line gpu" />}
-        {powerPath.startsWith("M") && <path d={powerPath} className="spark-line power" />}
-      </svg>
-      <div className="spark-stats">
-        <span>
-          {labels.cpu}: {cpuStats.current} / {cpuStats.min}-{cpuStats.max}
-        </span>
-        <span>
-          {labels.gpu}: {gpuStats.current} / {gpuStats.min}-{gpuStats.max}
-        </span>
-        <span>
-          {labels.power}: {powerStats.current}W / {powerStats.min}-{powerStats.max}
-        </span>
       </div>
-    </section>
+      <svg
+        viewBox="0 0 600 110"
+        preserveAspectRatio="none"
+        onMouseLeave={() => set(null)}
+        onMouseMove={(e) => {
+          const r = e.currentTarget.getBoundingClientRect();
+          set(((e.clientX - r.left) * 600) / r.width);
+        }}
+      >
+        {[10, 35, 60, 85, 109].map((y) => (
+          <path key={y} d={`M0 ${y}h600`} stroke="#28374a" />
+        ))}
+        {series.map(({ k, data }) => {
+          const points = data.map((s) => [x(s), 110 - (110 * (s[k] ?? 0)) / max]);
+          const line = "M" + points.join(" L");
+          return (
+            <g key={k} opacity={focus && focus !== k ? 0.2 : 1}>
+              <defs>
+                <linearGradient id={k} x2="0" y2="1">
+                  <stop stopColor={tones[k]} stopOpacity=".36" />
+                  <stop offset="1" stopColor={tones[k]} stopOpacity="0" />
+                </linearGradient>
+              </defs>
+              <path d={line + " V110 H" + points[0][0] + " Z"} fill={`url(#${k})`} />
+              <path d={line} fill="none" stroke={tones[k]} strokeWidth="2" vectorEffect="non-scaling-stroke" />
+              {selected && selected[k] != null && (
+                <circle cx={x(selected)} cy={110 - (110 * selected[k]) / max} r="2.5" fill={tones[k]} />
+              )}
+            </g>
+          );
+        })}
+        {cursor !== null && selected && <path d={`M${x(selected)} 0v110`} stroke="white" strokeDasharray="2 3" />}
+      </svg>
+    </div>
   );
 }

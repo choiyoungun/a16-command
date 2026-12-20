@@ -1,6 +1,8 @@
+mod capabilities;
 mod commands;
 mod config;
 mod diagnostics;
+mod display;
 mod drivers;
 mod error;
 mod hardware;
@@ -9,6 +11,7 @@ mod modes;
 mod nvidia;
 mod power;
 mod process;
+mod razer_mouse;
 mod state;
 mod telemetry;
 mod tray;
@@ -24,9 +27,20 @@ use tauri::{Manager, WindowEvent};
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
-            tray::show_main(app);
+            if !_args.iter().any(|a| a == "--minimized") {
+                tray::show_main(app);
+            }
         }))
         .invoke_handler(tauri::generate_handler![
+            display::get_display_refresh_rates,
+            display::set_display_refresh_rate,
+            capabilities::get_capabilities,
+            config::get_autostart,
+            config::set_autostart,
+            razer_mouse::get_razer_mouse_status,
+            razer_mouse::set_razer_mouse_dpi,
+            razer_mouse::set_razer_mouse_polling_rate,
+            razer_mouse::set_razer_mouse_rgb,
             commands::bootstrap,
             commands::get_telemetry,
             commands::set_mode,
@@ -59,6 +73,11 @@ pub fn run() {
             state.restore_startup_mode();
             app.manage(state);
             tray::setup_tray(app.handle())?;
+            if std::env::args_os().any(|a| a == "--minimized") {
+                tray::hide_main(app.handle());
+            } else {
+                tray::show_main(app.handle());
+            }
             spawn_resume_watch(app.handle().clone());
             Ok(())
         })

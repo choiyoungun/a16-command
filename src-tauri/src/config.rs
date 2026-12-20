@@ -7,6 +7,10 @@ use std::path::{Path, PathBuf};
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct AppConfig {
+    #[serde(default)]
+    pub autostart: bool,
+    #[serde(default)]
+    pub start_minimized: bool,
     pub language: String,
     pub last_mode: PerfMode,
     pub restore_mode_on_startup: bool,
@@ -29,6 +33,8 @@ fn default_battery_mode() -> PerfMode {
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
+            autostart: false,
+            start_minimized: false,
             language: "ko".into(),
             last_mode: PerfMode::Gaming,
             restore_mode_on_startup: true,
@@ -93,6 +99,8 @@ mod tests {
             .as_nanos();
         let dir = std::env::temp_dir().join(format!("a16-command-config-{stamp}"));
         let cfg = AppConfig {
+            autostart: true,
+            start_minimized: true,
             language: "en".into(),
             last_mode: PerfMode::Quiet,
             restore_mode_on_startup: false,
@@ -102,6 +110,7 @@ mod tests {
         };
         save_config(&dir, &cfg).unwrap();
         let loaded = load_config(&dir);
+        assert!(loaded.autostart && loaded.start_minimized);
         assert_eq!(loaded.language, "en");
         assert_eq!(loaded.last_mode, PerfMode::Quiet);
         assert!(!loaded.restore_mode_on_startup);
@@ -110,4 +119,53 @@ mod tests {
         assert_eq!(loaded.battery_mode, PerfMode::Normal);
         let _ = fs::remove_dir_all(dir);
     }
+}
+
+#[cfg(windows)]
+fn registry(action: &str) -> std::process::Command {
+    use std::os::windows::process::CommandExt;
+    let mut cmd = std::process::Command::new("reg.exe");
+    cmd.creation_flags(0x08000000).args([
+        action,
+        r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run",
+        "/v",
+        "A16Command",
+    ]);
+    cmd
+}
+
+#[tauri::command]
+pub fn get_autostart() -> bool {
+    #[cfg(windows)]
+    return registry("query").output().is_ok_and(|o| o.status.success());
+    #[cfg(not(windows))]
+    false
+}
+
+#[tauri::command]
+pub fn set_autostart(
+    state: tauri::State<'_, crate::state::AppState>,
+    enabled: bool,
+) -> Result<AppConfig, String> {
+    if !cfg!(windows) {
+        return Err("Windows only".into());
+    }
+    #[cfg(windows)]
+    if enabled || get_autostart() {
+        let mut cmd = registry(if enabled { "add" } else { "delete" });
+        if enabled {
+            let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+            cmd.args(["/t", "REG_SZ", "/d"])
+                .arg(format!("\"{}\" --minimized", exe.display()));
+        }
+        let result = cmd.arg("/f").output().map_err(|e| e.to_string())?;
+        if !result.status.success() {
+            return Err(String::from_utf8_lossy(&result.stderr).into_owned());
+        }
+    }
+    let mut cfg = state.config.lock();
+    cfg.autostart = enabled;
+    cfg.start_minimized = enabled;
+    save_config(&state.config_dir, &cfg).map_err(|e| e.to_string())?;
+    Ok(cfg.clone())
 }
