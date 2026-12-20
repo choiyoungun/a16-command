@@ -12,13 +12,15 @@ pub enum RgbMode {
     Static,
     Breathing,
     Wave,
+    /// Software HSV color cycle driven through the HID LampArray interface.
+    Cycle,
     Off,
 }
 
 impl RgbMode {
     pub fn effect_id(self) -> u8 {
         match self {
-            Self::Static | Self::Off => 0x01,
+            Self::Static | Self::Off | Self::Cycle => 0x01,
             Self::Breathing => 0x02,
             Self::Wave => 0x03,
         }

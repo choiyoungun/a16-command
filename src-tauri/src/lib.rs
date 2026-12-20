@@ -14,6 +14,7 @@ mod nvidia;
 mod power;
 mod process;
 mod razer_mouse;
+mod rgb_cycle;
 mod state;
 mod telemetry;
 mod tray;
@@ -78,6 +79,7 @@ pub fn run() {
                 .unwrap_or_else(|_| std::env::temp_dir().join("a16-command"));
             let state = AppState::new(config_dir);
             state.restore_startup_mode();
+            state.restore_startup_rgb();
             app.manage(state);
             tray::setup_tray(app.handle())?;
             if std::env::args_os().any(|a| a == "--minimized") {

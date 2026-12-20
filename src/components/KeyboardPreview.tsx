@@ -20,8 +20,11 @@ export function KeyboardPreview({
           <span
             key={i}
             style={{
-              animationDuration: 4 - speed * 0.32 + "s",
-              animationDelay: mode === "wave" ? (-(12 - (i % 12)) * (4 - speed * 0.32)) / 12 + "s" : "0s",
+              animationDuration: mode === "cycle" ? 6 + speed * 1.2 + "s" : 4 - speed * 0.32 + "s",
+              animationDelay:
+                mode === "cycle"
+                  ? "0s"
+                  : mode === "wave" ? (-(12 - (i % 12)) * (4 - speed * 0.32)) / 12 + "s" : "0s",
             }}
           />
         ))}

@@ -202,7 +202,7 @@ export default function App() {
       setUpdate(await api.checkUpdates());
     } catch {
       setUpdate({
-        currentVersion: "0.3.1",
+        currentVersion: "0.3.2",
         latestVersion: null,
         updateAvailable: false,
         notes: null,
@@ -223,6 +223,15 @@ export default function App() {
         setMode(boot.mode);
         setRestore(boot.config.restoreModeOnStartup);
         setConfig(boot.config);
+        if (boot.config.rgb) {
+          setRgbMode(boot.config.rgb.mode);
+          setBrightness(boot.config.rgb.brightness);
+          setSpeed(boot.config.rgb.speed);
+          const { red, green, blue } = boot.config.rgb;
+          setColor(
+            "#" + [red, green, blue].map((v) => v.toString(16).padStart(2, "0")).join(""),
+          );
+        }
         setWmi(boot.wmi);
         setHid(boot.hid);
         setHardware(boot.hardware);
@@ -437,7 +446,7 @@ export default function App() {
           <div data-tauri-drag-region>
             <strong>{copy.appName}</strong>
             <div>
-              <span>v0.3.1 · {copy.subtitle}</span>
+              <span>v0.3.2 · {copy.subtitle}</span>
             </div>
           </div>
           {caps?.gigabyteWmi && <span className="mode-badge">{modeLabel[mode]}</span>}
@@ -693,7 +702,7 @@ export default function App() {
               <div className="rgb-layout">
                 <section className="panel">
                   <div className="mode-pills">
-                    {(["static", "breathing", "wave", "off"] as const).map((id) => (
+                    {(["static", "breathing", "wave", "cycle", "off"] as const).map((id) => (
                       <button
                         key={id}
                         className={`pill ${rgbMode === id ? "active" : ""}`}
@@ -703,14 +712,20 @@ export default function App() {
                       </button>
                     ))}
                   </div>
-                  <div className="field">
+                  {rgbMode === "cycle" && <small className="sync cycle-hint">{copy.cycleHint}</small>}
+                  <div className={`field ${rgbMode === "cycle" || rgbMode === "off" ? "disabled" : ""}`}>
                     <label>
                       <span>{copy.color}</span>
                       <span>{color}</span>
                     </label>
-                    <input type="color" value={color} onChange={(e) => lighting({ color: e.target.value }, true)} />
+                    <input
+                        type="color"
+                        value={color}
+                        disabled={rgbMode === "cycle" || rgbMode === "off"}
+                        onChange={(e) => lighting({ color: e.target.value }, true)}
+                      />
                   </div>
-                  <div className="presets">
+                  <div className={`presets ${rgbMode === "cycle" || rgbMode === "off" ? "disabled" : ""}`}>
                     {PRESETS.map((preset) => (
                       <button
                         key={preset}
@@ -1031,7 +1046,7 @@ export default function App() {
           {tab === "hw" && hardware && (
             <>
               <button className="pill" onClick={() => void checkUpdates()}>
-                {copy.checkUpdate} · v{update?.currentVersion ?? "0.3.1"}
+                {copy.checkUpdate} · v{update?.currentVersion ?? "0.3.2"}
               </button>
               <h1 className="section-title">{copy.hwTitle}</h1>
               <div className="cards">

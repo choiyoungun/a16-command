@@ -20,6 +20,7 @@ pub struct AppState {
     pub last_tick: Mutex<Instant>,
     pub last_ac_online: Mutex<Option<bool>>,
     pub exiting: AtomicBool,
+    pub color_cycle: crate::rgb_cycle::ColorCycle,
 }
 
 impl AppState {
@@ -36,6 +37,7 @@ impl AppState {
             last_tick: Mutex::new(Instant::now()),
             last_ac_online: Mutex::new(None),
             exiting: AtomicBool::new(false),
+            color_cycle: crate::rgb_cycle::ColorCycle::new(),
         }
     }
 
@@ -98,6 +100,16 @@ impl AppState {
         if let Err(err) = self.wmi.apply_mode(mode) {
             log::warn!("resume mode re-apply failed: {err}");
         }
+        if self.color_cycle.is_running() {
+            // Re-open the LampArray handle after resume.
+            let saved = self.config.lock().rgb.clone();
+            self.color_cycle.stop();
+            if let Some(req) = saved {
+                if let Err(err) = self.color_cycle.start(&req) {
+                    log::warn!("resume color cycle restart failed: {err}");
+                }
+            }
+        }
     }
 
     pub fn detect_resume_jump(&self) -> bool {
@@ -112,6 +124,7 @@ impl AppState {
         if self.exiting.swap(true, Ordering::SeqCst) {
             return;
         }
+        self.color_cycle.stop();
         if self.wmi.status().connected {
             if let Err(err) = self.wmi.apply_mode(SAFE_EXIT_MODE) {
                 log::warn!("safe exit restore to Gaming failed: {err}");
@@ -123,7 +136,36 @@ impl AppState {
     }
 
     pub fn set_rgb(&self, req: RgbRequest) -> Result<HidStatus, String> {
-        apply_rgb(&req)
+        let status = if req.mode == crate::hid::RgbMode::Cycle {
+            self.color_cycle.start(&req)?;
+            let mut status = hid_status();
+            status.message = "Color cycle running (HID LampArray)".into();
+            status
+        } else {
+            let was_cycling = self.color_cycle.is_running();
+            self.color_cycle.stop();
+            if was_cycling {
+                // Give the keyboard a moment to settle back into autonomous mode.
+                std::thread::sleep(std::time::Duration::from_millis(30));
+            }
+            apply_rgb(&req)?
+        };
+        self.config.lock().rgb = Some(req);
+        let _ = self.persist();
+        Ok(status)
+    }
+
+    /// Resume a persisted color cycle after launch. Other RGB modes are left
+    /// to the keyboard firmware, which keeps its last state.
+    pub fn restore_startup_rgb(&self) {
+        let saved = self.config.lock().rgb.clone();
+        if let Some(req) = saved {
+            if req.mode == crate::hid::RgbMode::Cycle {
+                if let Err(err) = self.color_cycle.start(&req) {
+                    log::warn!("startup color cycle restore failed: {err}");
+                }
+            }
+        }
     }
 
     pub fn rgb_status(&self) -> HidStatus {

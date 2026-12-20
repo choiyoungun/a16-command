@@ -8,7 +8,7 @@ export interface ElevationStatus {
 
 
 export type PerfMode = "quiet" | "normal" | "gaming" | "maximum";
-export type RgbMode = "static" | "breathing" | "wave" | "off";
+export type RgbMode = "static" | "breathing" | "wave" | "cycle" | "off";
 
 export interface AppConfig {
   autostart: boolean;
@@ -19,6 +19,7 @@ export interface AppConfig {
   autoSwitchOnPowerSource: boolean;
   acMode: PerfMode;
   batteryMode: PerfMode;
+  rgb?: RgbRequest | null;
 }
 
 export interface WmiStatus {

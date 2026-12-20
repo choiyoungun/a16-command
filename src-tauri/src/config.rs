@@ -20,6 +20,9 @@ pub struct AppConfig {
     pub ac_mode: PerfMode,
     #[serde(default = "default_battery_mode")]
     pub battery_mode: PerfMode,
+    /// Last keyboard RGB request (mode/color/brightness/speed), restored on startup.
+    #[serde(default)]
+    pub rgb: Option<crate::hid::RgbRequest>,
 }
 
 fn default_ac_mode() -> PerfMode {
@@ -41,6 +44,7 @@ impl Default for AppConfig {
             auto_switch_on_power_source: false,
             ac_mode: PerfMode::Gaming,
             battery_mode: PerfMode::Quiet,
+            rgb: None,
         }
     }
 }
@@ -107,6 +111,7 @@ mod tests {
             auto_switch_on_power_source: true,
             ac_mode: PerfMode::Maximum,
             battery_mode: PerfMode::Normal,
+            rgb: None,
         };
         save_config(&dir, &cfg).unwrap();
         let loaded = load_config(&dir);
@@ -117,6 +122,37 @@ mod tests {
         assert!(loaded.auto_switch_on_power_source);
         assert_eq!(loaded.ac_mode, PerfMode::Maximum);
         assert_eq!(loaded.battery_mode, PerfMode::Normal);
+        let _ = fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn rgb_cycle_request_persists_and_old_configs_still_load() {
+        let stamp = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!("a16-command-rgb-{stamp}"));
+        let mut cfg = AppConfig::default();
+        cfg.rgb = Some(crate::hid::RgbRequest {
+            mode: crate::hid::RgbMode::Cycle,
+            brightness: 65,
+            speed: 2,
+            ..crate::hid::RgbRequest::default()
+        });
+        save_config(&dir, &cfg).unwrap();
+        let loaded = load_config(&dir);
+        let rgb = loaded.rgb.expect("rgb persisted");
+        assert_eq!(rgb.mode, crate::hid::RgbMode::Cycle);
+        assert_eq!(rgb.brightness, 65);
+        assert_eq!(rgb.speed, 2);
+
+        // Config written by v0.3.1 has no `rgb` field.
+        std::fs::write(
+            config_path(&dir),
+            r#"{"autostart":false,"startMinimized":false,"language":"ko","lastMode":"gaming","restoreModeOnStartup":true}"#,
+        )
+        .unwrap();
+        assert!(load_config(&dir).rgb.is_none());
         let _ = fs::remove_dir_all(dir);
     }
 }

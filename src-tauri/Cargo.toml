@@ -1,6 +1,6 @@
 [package]
 name = "a16-command"
-version = "0.3.1"
+version = "0.3.2"
 description = "Lightweight control center for GIGABYTE laptops, desktops, and NVIDIA GPUs"
 authors = ["A16 Command contributors"]
 edition = "2021"
