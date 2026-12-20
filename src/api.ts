@@ -208,7 +208,39 @@ export interface MouseStatus {
   dpi: number | null;
   pollingRate: number | null;
 }
+export interface NetStatus {
+  available: boolean;
+  isElevated: boolean;
+  fastStartupDisabled: boolean | null;
+  powercfgItems: { id: "pcie_aspm" | "wifi_power" | "usb_suspend"; optimized: boolean; acValue: number | null; dcValue: number | null }[];
+  wmiTotalTargets: number;
+  wmiDisabledCount: number;
+  wmiRequiresAdmin: boolean;
+  adapterProps: { adapterName: string; keyword: string; displayName: string; optimized: boolean }[];
+  allOptimized: boolean;
+}
+export interface CatalogItem {
+  deviceName: string;
+  hardwareId: string;
+  installedVersion: string;
+  installedDate: string;
+  catalogUpdateId: string | null;
+  catalogVersion: string | null;
+  catalogDate: string | null;
+  status: "update_available" | "up_to_date" | "not_found";
+  isRealtekLan: boolean;
+}
 export const api = {
+  netStatus: () => invoke<NetStatus>("get_net_stabilize_status"),
+  stabilize: (restoreFastStartup: boolean) =>
+    invoke<{ ok: boolean; message: string; status: NetStatus }>("apply_net_stabilize", {
+      req: { fastStartup: true, restoreFastStartup, powercfg: !restoreFastStartup,
+        wmiPowerMgmt: !restoreFastStartup, adapterAdvanced: !restoreFastStartup },
+    }),
+  scanCatalog: () => invoke<{ items: CatalogItem[] }>("scan_catalog_drivers"),
+  installCatalog: (updateId: string, isRealtekLan: boolean) =>
+    invoke<{ signatureVerified: boolean; signerSubject: string; message: string }>(
+      "install_catalog_driver", { updateId, isRealtekLan }),
   caps: () => invoke<Capabilities>("get_capabilities"),
   display: () => invoke<DisplayInfo>("get_display_refresh_rates"),
   changeRate: (hz: number) => invoke<number>("set_display_refresh_rate", { hz }),

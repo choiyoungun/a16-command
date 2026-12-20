@@ -1,5 +1,31 @@
 @import "tailwindcss";
 
+.maintenance {
+  display: grid;
+  gap: 12px;
+  overflow-wrap: anywhere;
+}
+.maintenance-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  border-top: 1px solid var(--line);
+  padding-top: 10px;
+}
+.maintenance-row > :first-child { flex: 1 1 240px; }
+.maintenance-badge {
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  padding: 3px 10px;
+  color: var(--muted);
+  font-size: 12px;
+}
+.maintenance-badge[data-good="false"] { color: var(--amber); }
+.maintenance-badge[data-good="true"] { color: var(--ok); }
+.maintenance output { color: var(--text); }
+.maintenance output:empty { display: none; }
+
 :root {
   color-scheme: dark;
   --bg: #07090f;

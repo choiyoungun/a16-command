@@ -1,17 +1,51 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { api, type Lighting, type MouseStatus } from "../api";
 import { t, type Lang } from "../i18n";
 import { useLive } from "./useLive";
 
-export function Mouse({ lang, mouse, presets }: { lang: Lang; mouse: MouseStatus; presets: string[] }) {
+export function Mouse({ lang, mouse: initial, presets }: { lang: Lang; mouse: MouseStatus; presets: string[] }) {
   const c = t(lang);
+  const [mouse, setMouse] = useState(initial);
+  const writes = useRef(0);
+  const generation = useRef(0);
+  const editing = useRef(false);
+  async function track(action: Promise<void>) {
+    writes.current++;
+    generation.current++;
+    try { await action; } finally { writes.current--; }
+  }
+  useEffect(() => {
+    let disposed = false;
+    let reading = false;
+    const timer = window.setInterval(async () => {
+      if (document.visibilityState !== "visible" || reading || writes.current) return;
+      const token = generation.current;
+      reading = true;
+      try {
+        const next = await api.mouse();
+        if (disposed || !next.available || token !== generation.current || document.hidden) return;
+        setMouse(old => ({
+          ...next, battery: next.battery ?? old.battery, charging: next.charging ?? old.charging,
+          logo: next.logo ?? old.logo, scroll: next.scroll ?? old.scroll,
+        }));
+        if (!editing.current && next.dpi != null) {
+          setSavedDpi(next.dpi);
+          setDpi(next.dpi);
+        }
+        if (next.pollingRate != null) setHz(next.pollingRate);
+      } catch {
+        // Keep the last successful read while the receiver wakes up.
+      } finally { reading = false; }
+    }, 5000);
+    return () => { disposed = true; window.clearInterval(timer); };
+  }, []);
   const [savedDpi, setSavedDpi] = useState(mouse.dpi);
   const [dpi, setDpi] = useState(mouse.dpi ?? 800);
   const [hz, setHz] = useState(mouse.pollingRate);
   const [error, setError] = useState(false);
   async function change(action: Promise<void>) {
     try {
-      await action;
+      await track(action);
       setError(false);
     } catch {
       setError(true);
@@ -36,7 +70,9 @@ export function Mouse({ lang, mouse, presets }: { lang: Lang; mouse: MouseStatus
             max={20000}
             value={dpi}
             onChange={(e) => setDpi(+e.target.value)}
+            onFocus={() => { editing.current = true; }}
             onBlur={(e) => {
+              editing.current = false;
               if (e.target.checkValidity() && dpi !== savedDpi) void change(api.dpi(dpi).then(() => setSavedDpi(dpi)));
             }}
             onKeyDown={(e) => {
@@ -60,18 +96,20 @@ export function Mouse({ lang, mouse, presets }: { lang: Lang; mouse: MouseStatus
       </section>
       <div className="cards zones">
         {(["logo", "scroll"] as const).map(
-          (zone) => mouse[zone] && <Zone initial={mouse[zone]} key={zone} zone={zone} lang={lang} presets={presets} />,
+          (zone) => mouse[zone] && <Zone track={track} initial={mouse[zone]} key={zone} zone={zone} lang={lang} presets={presets} />,
         )}
       </div>
     </>
   );
 }
 function Zone({
+  track,
   initial,
   zone,
   lang,
   presets,
 }: {
+  track: (action: Promise<void>) => Promise<void>;
   initial: Lighting;
   zone: "logo" | "scroll";
   lang: Lang;
@@ -84,10 +122,18 @@ function Zone({
     color: initial.color ?? "#22ff99",
     brightness: initial.brightness,
   });
+  useEffect(() => {
+    if (status === "pending") return;
+    set(old => ({
+      effect: initial.effect ?? old.effect,
+      color: initial.color ?? old.color,
+      brightness: initial.brightness,
+    }));
+  }, [initial]);
   function update(patch: Partial<typeof light>, picker = false) {
     const next = { ...light, ...patch };
     set(next);
-    send(() => api.lighting(zone, next.effect, next.color, next.brightness), picker);
+    send(() => track(api.lighting(zone, next.effect, next.color, next.brightness)), picker);
   }
   return (
     <section className="panel">

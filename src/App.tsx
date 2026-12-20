@@ -16,6 +16,7 @@ import {
   type WmiStatus,
 } from "./api";
 import { Mouse } from "./components/Mouse";
+import { Catalog, Stabilization } from "./components/Maintenance";
 import { useLive } from "./components/useLive";
 import type { Capabilities, DisplayInfo, ElevationStatus, MouseStatus } from "./api";
 const preview = !("__TAURI_INTERNALS__" in window);
@@ -202,7 +203,7 @@ export default function App() {
       setUpdate(await api.checkUpdates());
     } catch {
       setUpdate({
-        currentVersion: "0.3.2",
+        currentVersion: "0.4.0",
         latestVersion: null,
         updateAvailable: false,
         notes: null,
@@ -446,7 +447,7 @@ export default function App() {
           <div data-tauri-drag-region>
             <strong>{copy.appName}</strong>
             <div>
-              <span>v0.3.2 · {copy.subtitle}</span>
+              <span>v0.4.0 · {copy.subtitle}</span>
             </div>
           </div>
           {caps?.gigabyteWmi && <span className="mode-badge">{modeLabel[mode]}</span>}
@@ -770,6 +771,7 @@ export default function App() {
             </>
           )}
 
+          {tab === "power" && <Stabilization lang={lang} />}
           {tab === "power" && (
             <section className="panel toolbar">
               <label className="toggle">
@@ -1046,7 +1048,7 @@ export default function App() {
           {tab === "hw" && hardware && (
             <>
               <button className="pill" onClick={() => void checkUpdates()}>
-                {copy.checkUpdate} · v{update?.currentVersion ?? "0.3.2"}
+                {copy.checkUpdate} · v{update?.currentVersion ?? "0.4.0"}
               </button>
               <h1 className="section-title">{copy.hwTitle}</h1>
               <div className="cards">
@@ -1143,6 +1145,7 @@ export default function App() {
                   {copy.refresh}
                 </button>
               </div>
+              <Catalog lang={lang} />
               <section className="panel">
                 <p>
                   {copy.bios}: {drivers?.hardware.biosVersion ?? hardware?.biosVersion ?? "—"} · {copy.driver}:{" "}
