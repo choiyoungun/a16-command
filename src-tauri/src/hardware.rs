@@ -24,6 +24,73 @@ pub struct HardwareSnapshot {
     pub mock: bool,
 }
 
+/// Real ROOT\CIMV2 WMI classes. WMIConnection::query::<T>() derives the
+/// class name from the Rust struct name, so querying structs named BaseBoard,
+/// Bios, ... fails with WBEM_E_INVALID_CLASS. Always use these with raw_query.
+pub const Q_BASEBOARD: &str = "SELECT Manufacturer, Product, Version FROM Win32_BaseBoard";
+pub const Q_BIOS: &str = "SELECT SMBIOSBIOSVersion, ReleaseDate FROM Win32_BIOS";
+pub const Q_CPU: &str = "SELECT Name, NumberOfCores, NumberOfLogicalProcessors FROM Win32_Processor";
+pub const Q_MEMORY: &str = "SELECT Capacity, Speed FROM Win32_PhysicalMemory";
+pub const Q_BATTERY: &str = "SELECT DeviceID FROM Win32_Battery";
+
+/// WMI uint64 values (e.g. Win32_PhysicalMemory.Capacity) may arrive as a
+/// number or as a decimal string. Accept both (plus floats) so ram_gb
+/// always populates.
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn deserialize_wmi_u64_opt<'de, D>(deserializer: D) -> Result<Option<u64>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    use serde::Deserialize;
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum NumOrStr {
+        U(u64),
+        I(i64),
+        F(f64),
+        S(String),
+    }
+    let v = Option::<NumOrStr>::deserialize(deserializer)?;
+    Ok(match v {
+        None => None,
+        Some(NumOrStr::U(n)) => Some(n),
+        Some(NumOrStr::I(n)) => u64::try_from(n).ok(),
+        Some(NumOrStr::F(f)) => {
+            if f.is_finite() && f >= 0.0 {
+                Some(f as u64)
+            } else {
+                None
+            }
+        }
+        Some(NumOrStr::S(s)) => {
+            let t = s.trim();
+            t.parse::<u64>().ok().or_else(|| {
+                t.parse::<f64>()
+                    .ok()
+                    .filter(|f| f.is_finite() && *f >= 0.0)
+                    .map(|f| f as u64)
+            })
+        }
+    })
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn deserialize_wmi_u32_opt<'de, D>(deserializer: D) -> Result<Option<u32>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+{
+    Ok(deserialize_wmi_u64_opt(deserializer)?.and_then(|n| u32::try_from(n).ok()))
+}
+
+#[cfg_attr(not(any(windows, test)), allow(dead_code))]
+pub fn ram_gb_from_bytes(bytes: u64) -> Option<f32> {
+    if bytes > 0 {
+        Some((bytes as f32) / 1024.0 / 1024.0 / 1024.0)
+    } else {
+        None
+    }
+}
+
 pub struct CimClient {
     #[cfg(windows)]
     tx: Mutex<SyncSender<CimRequest>>,
@@ -255,20 +322,26 @@ mod windows_impl {
     #[serde(rename_all = "PascalCase")]
     struct Cpu {
         name: Option<String>,
+        #[serde(default, deserialize_with = "super::deserialize_wmi_u32_opt")]
         number_of_cores: Option<u32>,
+        #[serde(default, deserialize_with = "super::deserialize_wmi_u32_opt")]
         number_of_logical_processors: Option<u32>,
     }
 
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct Memory {
+        #[serde(default, deserialize_with = "super::deserialize_wmi_u64_opt")]
         capacity: Option<u64>,
+        #[serde(default, deserialize_with = "super::deserialize_wmi_u32_opt")]
         speed: Option<u32>,
     }
 
     #[derive(Deserialize)]
     #[serde(rename_all = "PascalCase")]
     struct Battery {
+        // PascalCase would map device_id to DeviceId; WMI uses DeviceID.
+        #[serde(rename = "DeviceID")]
         #[allow(dead_code)]
         device_id: Option<String>,
     }
@@ -284,11 +357,11 @@ mod windows_impl {
     }
 
     fn read_hardware(con: &WMIConnection, gigabyte_wmi: bool) -> Result<HardwareSnapshot, String> {
-        let boards: Vec<BaseBoard> = con.query().unwrap_or_default();
-        let bios: Vec<Bios> = con.query().unwrap_or_default();
-        let cpus: Vec<Cpu> = con.query().unwrap_or_default();
-        let mem: Vec<Memory> = con.query().unwrap_or_default();
-        let batteries: Vec<Battery> = con.query().unwrap_or_default();
+        let boards: Vec<BaseBoard> = con.raw_query(super::Q_BASEBOARD).unwrap_or_default();
+        let bios: Vec<Bios> = con.raw_query(super::Q_BIOS).unwrap_or_default();
+        let cpus: Vec<Cpu> = con.raw_query(super::Q_CPU).unwrap_or_default();
+        let mem: Vec<Memory> = con.raw_query(super::Q_MEMORY).unwrap_or_default();
+        let batteries: Vec<Battery> = con.raw_query(super::Q_BATTERY).unwrap_or_default();
         let board = boards.first();
         let bios = bios.first();
         let cpu = cpus.first();
@@ -315,11 +388,7 @@ mod windows_impl {
             cpu_name: cpu.and_then(|c| c.name.clone()).map(|s| s.trim().to_string()),
             cpu_cores: cpu.and_then(|c| c.number_of_cores),
             cpu_threads: cpu.and_then(|c| c.number_of_logical_processors),
-            ram_gb: if ram_bytes > 0 {
-                Some((ram_bytes as f32) / 1024.0 / 1024.0 / 1024.0)
-            } else {
-                None
-            },
+            ram_gb: super::ram_gb_from_bytes(ram_bytes),
             ram_speed_mhz: ram_speed,
             mock: false,
         })
@@ -375,5 +444,74 @@ mod tests {
         assert_eq!(categorize("NET", "Intel Wi-Fi"), "network");
         assert_eq!(categorize("MEDIA", "Realtek Audio"), "audio");
         assert_eq!(categorize("SYSTEM", "Chipset"), "chipset");
+    }
+
+    #[test]
+    fn hardware_queries_target_real_cimv2_classes() {
+        assert!(Q_BASEBOARD.ends_with("FROM Win32_BaseBoard"));
+        assert!(Q_BIOS.ends_with("FROM Win32_BIOS"));
+        assert!(Q_CPU.ends_with("FROM Win32_Processor"));
+        assert!(Q_MEMORY.ends_with("FROM Win32_PhysicalMemory"));
+        assert!(Q_BATTERY.ends_with("FROM Win32_Battery"));
+        for q in [Q_BASEBOARD, Q_BIOS, Q_CPU, Q_MEMORY, Q_BATTERY] {
+            assert!(q.starts_with("SELECT "));
+        }
+        assert!(Q_BATTERY.contains("DeviceID"));
+    }
+
+    #[derive(serde::Deserialize)]
+    struct CapRow {
+        #[serde(rename = "Capacity", default, deserialize_with = "deserialize_wmi_u64_opt")]
+        capacity: Option<u64>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct SpeedRow {
+        #[serde(rename = "Speed", default, deserialize_with = "deserialize_wmi_u32_opt")]
+        speed: Option<u32>,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct BattRow {
+        #[serde(rename = "DeviceID")]
+        device_id: Option<String>,
+    }
+
+    #[test]
+    fn capacity_accepts_integer_and_string() {
+        let n: CapRow = serde_json::from_str(r#"{"Capacity":17179869184}"#).unwrap();
+        assert_eq!(n.capacity, Some(17_179_869_184));
+        let s: CapRow = serde_json::from_str(r#"{"Capacity":"17179869184"}"#).unwrap();
+        assert_eq!(s.capacity, Some(17_179_869_184));
+        let f: CapRow = serde_json::from_str(r#"{"Capacity":8589934592.0}"#).unwrap();
+        assert_eq!(f.capacity, Some(8_589_934_592));
+        let z: CapRow = serde_json::from_str(r#"{"Capacity":null}"#).unwrap();
+        assert_eq!(z.capacity, None);
+        let m: CapRow = serde_json::from_str(r#"{}"#).unwrap();
+        assert_eq!(m.capacity, None);
+    }
+
+    #[test]
+    fn ram_total_reports_16_gb() {
+        // Two 8 GB sticks, one reported as string and one as integer.
+        let a: CapRow = serde_json::from_str(r#"{"Capacity":"8589934592"}"#).unwrap();
+        let b: CapRow = serde_json::from_str(r#"{"Capacity":8589934592}"#).unwrap();
+        let total = a.capacity.unwrap() + b.capacity.unwrap();
+        assert_eq!(ram_gb_from_bytes(total), Some(16.0));
+        assert_eq!(ram_gb_from_bytes(0), None);
+    }
+
+    #[test]
+    fn speed_accepts_integer_and_string() {
+        let n: SpeedRow = serde_json::from_str(r#"{"Speed":5200}"#).unwrap();
+        assert_eq!(n.speed, Some(5200));
+        let s: SpeedRow = serde_json::from_str(r#"{"Speed":"5200"}"#).unwrap();
+        assert_eq!(s.speed, Some(5200));
+    }
+
+    #[test]
+    fn battery_device_id_uses_wmi_capitalization() {
+        let b: BattRow = serde_json::from_str(r#"{"DeviceID":"SMP DELL"}"#).unwrap();
+        assert_eq!(b.device_id.as_deref(), Some("SMP DELL"));
     }
 }

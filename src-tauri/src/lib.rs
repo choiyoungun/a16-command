@@ -84,16 +84,28 @@ pub fn run() {
                 .path()
                 .app_config_dir()
                 .unwrap_or_else(|_| std::env::temp_dir().join("a16-command"));
+            // AppState::new only spawns WMI/CIM worker threads and does not wait
+            // on them, so it never blocks startup.
             let state = AppState::new(config_dir);
-            state.restore_startup_mode();
-            state.restore_startup_rgb();
             app.manage(state);
             tray::setup_tray(app.handle())?;
+            // Show the window right away (like SCAR COMMAND). Startup mode / RGB
+            // restore can take seconds (WMI + HID), so run it in the background
+            // instead of holding the window back.
             if std::env::args_os().any(|a| a == "--minimized") {
                 tray::hide_main(app.handle());
             } else {
                 tray::show_main(app.handle());
             }
+            let restore_handle = app.handle().clone();
+            thread::Builder::new()
+                .name("a16-startup-restore".into())
+                .spawn(move || {
+                    let state = restore_handle.state::<AppState>();
+                    state.restore_startup_mode();
+                    state.restore_startup_rgb();
+                })
+                .ok();
             spawn_resume_watch(app.handle().clone());
             Ok(())
         })
