@@ -10,6 +10,20 @@ pub struct AppConfig {
     pub language: String,
     pub last_mode: PerfMode,
     pub restore_mode_on_startup: bool,
+    #[serde(default)]
+    pub auto_switch_on_power_source: bool,
+    #[serde(default = "default_ac_mode")]
+    pub ac_mode: PerfMode,
+    #[serde(default = "default_battery_mode")]
+    pub battery_mode: PerfMode,
+}
+
+fn default_ac_mode() -> PerfMode {
+    PerfMode::Gaming
+}
+
+fn default_battery_mode() -> PerfMode {
+    PerfMode::Quiet
 }
 
 impl Default for AppConfig {
@@ -18,6 +32,9 @@ impl Default for AppConfig {
             language: "ko".into(),
             last_mode: PerfMode::Gaming,
             restore_mode_on_startup: true,
+            auto_switch_on_power_source: false,
+            ac_mode: PerfMode::Gaming,
+            battery_mode: PerfMode::Quiet,
         }
     }
 }
@@ -63,6 +80,9 @@ mod tests {
         assert_eq!(cfg.language, "ko");
         assert!(cfg.restore_mode_on_startup);
         assert_eq!(cfg.last_mode, PerfMode::Gaming);
+        assert!(!cfg.auto_switch_on_power_source);
+        assert_eq!(cfg.ac_mode, PerfMode::Gaming);
+        assert_eq!(cfg.battery_mode, PerfMode::Quiet);
     }
 
     #[test]
@@ -76,12 +96,18 @@ mod tests {
             language: "en".into(),
             last_mode: PerfMode::Quiet,
             restore_mode_on_startup: false,
+            auto_switch_on_power_source: true,
+            ac_mode: PerfMode::Maximum,
+            battery_mode: PerfMode::Normal,
         };
         save_config(&dir, &cfg).unwrap();
         let loaded = load_config(&dir);
         assert_eq!(loaded.language, "en");
         assert_eq!(loaded.last_mode, PerfMode::Quiet);
         assert!(!loaded.restore_mode_on_startup);
+        assert!(loaded.auto_switch_on_power_source);
+        assert_eq!(loaded.ac_mode, PerfMode::Maximum);
+        assert_eq!(loaded.battery_mode, PerfMode::Normal);
         let _ = fs::remove_dir_all(dir);
     }
 }

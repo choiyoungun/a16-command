@@ -17,10 +17,16 @@ pub struct TelemetrySnapshot {
 pub fn poll_telemetry(wmi: &WmiClient) -> TelemetrySnapshot {
     let mut errors = Vec::new();
     let cpu_temp_c = read_metric(wmi, "getCpuTemp", &mut errors);
-    let gpu_temp_c = read_metric(wmi, "getGpuTemp1", &mut errors);
+    let mut gpu_temp_c = read_metric(wmi, "getGpuTemp1", &mut errors);
     let cpu_fan_rpm = read_metric(wmi, "getRpm1", &mut errors);
-    let gpu_fan_rpm = read_metric(wmi, "getRpm2", &mut errors);
+    let mut gpu_fan_rpm = read_metric(wmi, "getRpm2", &mut errors);
     let gpu = query_gpu();
+    if gpu_temp_c.is_none() {
+        gpu_temp_c = gpu.temperature_c.map(|v| v.round() as u32);
+    }
+    if gpu_fan_rpm.is_none() {
+        gpu_fan_rpm = gpu.fan_speed_pct.map(|v| v.round() as u32);
+    }
     if let Some(err) = &gpu.error {
         errors.push(err.clone());
     }
