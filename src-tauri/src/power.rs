@@ -155,7 +155,7 @@ fn minutes(seconds: u32) -> String {
     ((seconds + 59) / 60).to_string()
 }
 
-fn list_plans() -> Result<Vec<PowerPlan>, String> {
+pub(crate) fn list_plans() -> Result<Vec<PowerPlan>, String> {
     let output = run_powercfg(&["/list"])?;
     let plans = parse_plan_list(&output);
     if plans.is_empty() {

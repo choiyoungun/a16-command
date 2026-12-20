@@ -15,11 +15,14 @@ import {
   type UpdateCheck,
   type WmiStatus,
 } from "./api";
-import { FanIcon } from "./components/FanIcon";
+import { Mouse } from "./components/Mouse";
+import { useLive } from "./components/useLive";
+import type { Capabilities, DisplayInfo, MouseStatus } from "./api";
+const preview = !("__TAURI_INTERNALS__" in window);
 import { Gauge } from "./components/Gauge";
 import { KeyboardPreview } from "./components/KeyboardPreview";
 import { Sparkline, type Sample } from "./components/Sparkline";
-import { t, type Lang } from "./i18n";
+import { driverLabel, t, type Lang } from "./i18n";
 
 function currentWindow(): Window | null {
   try {
@@ -29,7 +32,7 @@ function currentWindow(): Window | null {
   }
 }
 
-type Tab = "perf" | "rgb" | "power" | "hw" | "drivers" | "diag";
+type Tab = "perf" | "rgb" | "power" | "hw" | "mouse" | "diag";
 
 const PRESETS = ["#38bdf8", "#ffffff", "#ef4444", "#22c55e", "#3b82f6", "#a855f7", "#f59e0b", "#f97316"];
 const MODES: PerfMode[] = ["quiet", "normal", "gaming", "maximum"];
@@ -89,13 +92,91 @@ export default function App() {
   const [speed, setSpeed] = useState(5);
   const [gpuLimit, setGpuLimit] = useState(85);
   const copy = t(lang);
+  const [caps, setCaps] = useState<Capabilities | null>(
+    preview
+      ? {
+          deviceKind: "laptop",
+          acpiControl: true,
+          gigabyteWmi: true,
+          rgbKeyboard: true,
+          displayRefresh: true,
+          powerOptions: true,
+          razerMouse: false,
+          desktopGpuPower: false,
+          driverCenter: true,
+        }
+      : null,
+  );
+  const [screen, setScreen] = useState<DisplayInfo | null>(
+    preview ? { width: 1920, height: 1200, currentHz: 165, supportedHz: [60, 165] } : null,
+  );
+  const [mouse, setMouse] = useState<MouseStatus | null>(null);
+  const [startup, setStartup] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const live = useLive();
+  useEffect(() => {
+    if (preview) return;
+    void api
+      .caps()
+      .then((c) => {
+        setCaps(c);
+        if (c.displayRefresh) void api.display().then(setScreen);
+      })
+      .catch(() => setFailed(true));
+    void api.startup().then(setStartup);
+    const scan = () => {
+      if (!document.hidden)
+        void api
+          .mouse()
+          .then((m) => {
+            setMouse(m);
+            setCaps((old) => (old ? { ...old, razerMouse: m.available } : old));
+            if (!m.available) setTab((old) => (old === "mouse" ? "perf" : old));
+          })
+          .catch(() => setFailed(true));
+    };
+    scan();
+    const timer = setInterval(scan, 10000);
+    return () => clearInterval(timer);
+  }, []);
+  const selector = caps?.displayRefresh && screen && (
+    <select
+      aria-label={copy.rate}
+      title={copy.rate}
+      value={screen.currentHz}
+      onChange={(e) => {
+        const hz = Number(e.target.value);
+        if (preview) setScreen({ ...screen, currentHz: hz });
+        else
+          void api
+            .changeRate(hz)
+            .then(api.display)
+            .then(setScreen)
+            .catch(() => setFailed(true));
+      }}
+    >
+      {screen.supportedHz.map((h) => (
+        <option key={h} value={h}>
+          {h} Hz
+        </option>
+      ))}
+    </select>
+  );
 
   const refreshTelemetry = useCallback(async () => {
     try {
       const snap = await api.telemetry();
+      if (snap.mode) setMode(snap.mode);
       setTelemetry(snap);
-      setHistory((prev) => [...prev.slice(-29), { cpu: snap.cpuTempC, gpu: snap.gpuTempC, power: snap.gpu.powerDrawW }]);
+      setHistory((prev) => [
+        ...prev.filter((v) => Date.now() - v.time < 60000),
+        { time: Date.now(), cpu: snap.cpuTempC, gpu: snap.gpuTempC, power: snap.gpu.powerDrawW },
+      ]);
     } catch {
+      if (!preview) {
+        setTelemetry(null);
+        return;
+      }
       const snap: TelemetrySnapshot = {
         cpuTempC: 62,
         gpuTempC: 58,
@@ -106,7 +187,10 @@ export default function App() {
         errors: [],
       };
       setTelemetry(snap);
-      setHistory((prev) => [...prev.slice(-29), { cpu: 62, gpu: 58, power: 48.1 }]);
+      setHistory((prev) => [
+        ...prev.filter((v) => Date.now() - v.time < 60000),
+        { time: Date.now(), cpu: 62, gpu: 58, power: 48.1 },
+      ]);
     }
   }, []);
 
@@ -115,7 +199,7 @@ export default function App() {
       setUpdate(await api.checkUpdates());
     } catch {
       setUpdate({
-        currentVersion: "0.2.0",
+        currentVersion: "0.3.0",
         latestVersion: null,
         updateAvailable: false,
         notes: null,
@@ -142,6 +226,10 @@ export default function App() {
         await refreshTelemetry();
       } catch {
         if (cancelled) return;
+        if (!preview) {
+          setFailed(true);
+          return;
+        }
         setWmi({ connected: true, instance: "MOCK\\A16", mock: true, message: "browser preview" });
         setHid({
           connected: true,
@@ -151,7 +239,7 @@ export default function App() {
           mock: true,
           message: "browser preview HID 0414:8104",
         });
-        setHardware(mockHardware());
+        preview && setHardware(mockHardware());
         await refreshTelemetry();
       }
       void checkUpdates();
@@ -190,6 +278,10 @@ export default function App() {
     try {
       setPower(await api.power());
     } catch {
+      if (!preview) {
+        setFailed(true);
+        return;
+      }
       setPower({
         battery: { percent: 76, acOnline: true, charging: true, remainingSeconds: 5400, hasBattery: true, mock: true },
         plans: [
@@ -209,9 +301,17 @@ export default function App() {
     try {
       setDiag(await api.diagnostics());
     } catch {
+      if (!preview) {
+        setFailed(true);
+        return;
+      }
       setDiag({
         wmi: { connected: true, instance: "MOCK\\A16", mock: true, message: "browser preview" },
-        getters: ["GetChargePolicy", "GetAutoFanStatus"].map((method, index) => ({ method, value: index, error: null })),
+        getters: ["GetChargePolicy", "GetAutoFanStatus"].map((method, index) => ({
+          method,
+          value: index,
+          error: null,
+        })),
         competing: { gccRunning: false, gprocRunning: false, processes: [] },
       });
     }
@@ -219,31 +319,47 @@ export default function App() {
 
   useEffect(() => {
     if (tab === "diag") void loadDiag();
-    if (tab === "rgb") void api.hidStatus().then(setHid).catch(() => undefined);
-    if (tab === "power") void loadPower();
+    if (tab === "rgb")
+      void api
+        .hidStatus()
+        .then(setHid)
+        .catch(() => undefined);
+    if (tab === "power" && caps?.powerOptions) void loadPower();
     if (tab === "hw") {
-      void api.hardware().then(setHardware).catch(() => setHardware(mockHardware()));
+      void api
+        .hardware()
+        .then(setHardware)
+        .catch(() => preview && setHardware(mockHardware()));
       void refreshTelemetry();
     }
-    if (tab === "drivers") {
-      void api.drivers().then(setDrivers).catch(() =>
-        setDrivers({
-          hardware: mockHardware(),
-          gpuDriver: "572.16",
-          drivers: [],
-          pending: [],
-          pendingError: null,
-          links: [{ id: "nvidia", label: "NVIDIA GeForce Drivers", url: "https://www.nvidia.com/Download/index.aspx" }],
-          mock: true,
-        }),
-      );
+    if (tab === "hw" && caps?.driverCenter) {
+      void api
+        .drivers()
+        .then(setDrivers)
+        .catch(
+          () =>
+            preview &&
+            setDrivers({
+              hardware: mockHardware(),
+              gpuDriver: "572.16",
+              drivers: [],
+              pending: [],
+              pendingError: null,
+              links: [
+                { id: "nvidia", label: "NVIDIA GeForce Drivers", url: "https://www.nvidia.com/Download/index.aspx" },
+              ],
+              mock: true,
+            }),
+        );
     }
-  }, [tab, refreshTelemetry]);
+  }, [tab, refreshTelemetry, caps?.powerOptions, caps?.driverCenter]);
 
   const applyMode = async (next: PerfMode) => {
     setBusy(true);
     try {
-      setMode(await api.setMode(next));
+      setMode(preview ? next : await api.setMode(next));
+    } catch {
+      setFailed(true);
     } finally {
       setBusy(false);
     }
@@ -259,16 +375,25 @@ export default function App() {
     }
   };
 
-  const applyRgb = async () => {
-    setBusy(true);
-    try {
-      setHid(await api.setRgb({ mode: rgbMode, ...hexToRgb(color), brightness, speed }));
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  const desktop = Boolean(hardware?.desktopMode);
+  function lighting(
+    patch: Partial<{ mode: RgbMode; color: string; brightness: number; speed: number }>,
+    picker = false,
+  ) {
+    const next = { mode: rgbMode, color, brightness, speed, ...patch };
+    setRgbMode(next.mode);
+    setColor(next.color);
+    setBrightness(next.brightness);
+    setSpeed(next.speed);
+    if (!preview)
+      live.send(
+        () =>
+          api
+            .setRgb({ mode: next.mode, ...hexToRgb(next.color), brightness: next.brightness, speed: next.speed })
+            .then(setHid),
+        picker,
+      );
+  }
+  const desktop = caps?.deviceKind === "desktop";
   const gccActive = Boolean(diag?.competing.gccRunning || diag?.competing.gprocRunning);
   const gpuMax = telemetry?.gpu.maxPowerLimitW ?? 85;
   const win = () => currentWindow();
@@ -285,15 +410,18 @@ export default function App() {
           <div data-tauri-drag-region>
             <strong>{copy.appName}</strong>
             <div>
-              <span>{copy.subtitle}</span>
+              <span>v0.3.0 · {copy.subtitle}</span>
             </div>
           </div>
-          <span className="mode-badge">{modeLabel[mode]}</span>
-          <span className="badge">{desktop ? copy.desktopBadge : copy.laptopBadge}</span>
+          {caps?.gigabyteWmi && <span className="mode-badge">{modeLabel[mode]}</span>}
+          {caps && <span className="badge">{desktop ? copy.desktopBadge : copy.laptopBadge}</span>}
+          {preview && copy.preview}
+          {failed && <button onClick={() => setFailed(false)}>{copy.error}</button>}
         </div>
         <div className="title-actions">
+          {selector}
           <button className="lang-btn" onClick={() => void checkUpdates()}>
-            {copy.checkUpdate}
+            {update?.updateAvailable ? "◆" : update?.status === "error" ? "!" : update ? "●" : "○"} {copy.checkUpdate}
           </button>
           <button className="lang-btn" onClick={() => void toggleLang()}>
             {copy.langToggle}
@@ -301,7 +429,11 @@ export default function App() {
           <button className="win-btn" title={copy.minimize} onClick={() => void win()?.minimize()}>
             –
           </button>
-          <button className="win-btn" title={maximized ? copy.restore : copy.maximize} onClick={() => void win()?.toggleMaximize()}>
+          <button
+            className="win-btn"
+            title={maximized ? copy.restore : copy.maximize}
+            onClick={() => void win()?.toggleMaximize()}
+          >
             {maximized ? "❐" : "□"}
           </button>
           <button
@@ -345,77 +477,156 @@ export default function App() {
             [
               ["perf", copy.tabPerf],
               ["rgb", copy.tabRgb],
+              ["mouse", copy.mouse],
               ["power", copy.tabPower],
               ["hw", copy.tabHw],
-              ["drivers", copy.tabDrivers],
               ["diag", copy.tabDiag],
             ] as const
-          ).map(([id, label]) => (
-            <button key={id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>
-              {label}
-            </button>
-          ))}
+          )
+            .filter(([id]) =>
+              id === "rgb"
+                ? caps?.rgbKeyboard
+                : id === "mouse"
+                  ? caps?.razerMouse && mouse?.available
+                  : id === "diag"
+                    ? caps?.acpiControl
+                    : true,
+            )
+            .map(([id, label]) => (
+              <button key={id} className={tab === id ? "active" : ""} onClick={() => setTab(id)}>
+                {label}
+              </button>
+            ))}
         </nav>
 
-        <main className="content">
+        <main key={tab} className="content">
+          {tab === "mouse" && mouse?.available && <Mouse lang={lang} mouse={mouse} presets={PRESETS} />}
           {tab === "perf" && (
             <>
-              <div className="toolbar">
+              <div className="toolbar hero">
                 <div>
                   <h1 className="section-title">{copy.live}</h1>
-                  <p className="section-hint">{telemetry?.gpu.name ?? copy.unavailable}</p>
+                  <p className="section-hint">
+                    {hardware?.boardProduct} · {telemetry?.gpu.name ?? copy.unavailable}
+                  </p>
                 </div>
-                <div className="badges">
-                  <span className={`badge ${wmi?.connected ? "ok" : "warn"}`}>
-                    {copy.wmi}: {wmi?.connected ? (wmi.mock ? copy.mock : copy.connected) : copy.disconnected}
-                  </span>
-                </div>
+                {caps?.acpiControl && (
+                  <div className="badges">
+                    <span className={`badge ${wmi?.connected ? "ok" : "warn"}`}>
+                      {copy.wmi}: {wmi?.connected ? (wmi.mock ? copy.mock : copy.connected) : copy.disconnected}
+                    </span>
+                  </div>
+                )}
               </div>
               <div className="gauge-grid">
-                <Gauge label={copy.cpuTemp} value={telemetry?.cpuTempC ?? null} max={100} unit={copy.unitC} />
-                <Gauge label={copy.gpuTemp} value={telemetry?.gpuTempC ?? null} max={100} unit={copy.unitC} />
-                <Gauge label={copy.cpuFan} value={telemetry?.cpuFanRpm ?? null} max={6000} unit={copy.unitRpm} kind="fan" />
-                <Gauge label={copy.gpuFan} value={telemetry?.gpuFanRpm ?? null} max={6000} unit={copy.unitRpm} kind="fan" />
-                <Gauge
-                  label={copy.gpuPower}
-                  value={telemetry?.gpu.powerDrawW ?? null}
-                  max={gpuMax}
-                  unit={`${copy.unitW} / ${fmt(telemetry?.gpu.enforcedPowerLimitW)} / ${fmt(gpuMax)}`}
-                  kind="power"
-                />
-              </div>
-              <div className="fan-row">
-                <FanIcon rpm={telemetry?.cpuFanRpm ?? null} label={copy.cpuFan} />
-                <FanIcon rpm={telemetry?.gpuFanRpm ?? null} label={copy.gpuFan} />
+                {(preview || telemetry?.cpuTempC != null) && (
+                  <Gauge label={copy.cpuTemp} value={telemetry?.cpuTempC ?? null} max={100} unit={copy.unitC} />
+                )}
+                {(preview || telemetry?.gpuTempC != null) && (
+                  <Gauge label={copy.gpuTemp} value={telemetry?.gpuTempC ?? null} max={100} unit={copy.unitC} />
+                )}
+                {(preview || telemetry?.cpuFanRpm != null) && (
+                  <Gauge
+                    label={copy.cpuFan}
+                    value={telemetry?.cpuFanRpm ?? null}
+                    max={6000}
+                    unit={copy.unitRpm}
+                    kind="fan"
+                  />
+                )}
+                {(preview || telemetry?.gpuFanRpm != null) && (
+                  <Gauge
+                    label={copy.gpuFan}
+                    value={telemetry?.gpuFanRpm ?? null}
+                    max={6000}
+                    unit={copy.unitRpm}
+                    kind="fan"
+                  />
+                )}
+                {!preview && telemetry?.gpuFanRpm == null && telemetry?.gpu.fanSpeedPct != null && (
+                  <Gauge label={copy.gpuFan} value={telemetry.gpu.fanSpeedPct} max={100} unit="%" kind="fan" />
+                )}
+                {(preview || telemetry?.gpu.powerDrawW != null) && (
+                  <Gauge
+                    label={copy.gpuPower}
+                    value={telemetry?.gpu.powerDrawW ?? null}
+                    max={gpuMax}
+                    unit={`${copy.unitW} / ${fmt(telemetry?.gpu.enforcedPowerLimitW)} / ${fmt(gpuMax)}`}
+                    kind="power"
+                  />
+                )}
               </div>
               <h2 className="section-title">{copy.history}</h2>
-              <Sparkline samples={history} labels={{ cpu: copy.cpuTemp, gpu: copy.gpuTemp, power: copy.gpuPower }} />
-              <div className="toolbar">
-                <div>
-                  <h2 className="section-title">{copy.modes}</h2>
-                  <p className="section-hint">{desktop ? copy.desktopModes : copy.modesHint}</p>
-                </div>
-                <label className="toggle">
-                  <input
-                    type="checkbox"
-                    checked={restore}
-                    onChange={(e) => {
-                      setRestore(e.target.checked);
-                      void api.setRestoreOnStartup(e.target.checked);
-                    }}
-                  />
-                  {copy.restoreStartup}
-                </label>
-              </div>
-              <div className="mode-grid">
-                {MODES.map((id) => (
-                  <button key={id} className={`mode ${mode === id ? "active" : ""}`} disabled={busy} onClick={() => void applyMode(id)}>
-                    <h3>{modeLabel[id]}</h3>
-                    <p>{id === "quiet" ? copy.quietDesc : id === "normal" ? copy.normalDesc : id === "gaming" ? copy.gamingDesc : copy.maximumDesc}</p>
-                  </button>
-                ))}
-              </div>
-              <p className="footer-note">{copy.safety}</p>
+              <Sparkline
+                current={copy.current}
+                peak={copy.peak}
+                samples={history}
+                labels={{ cpu: copy.cpuTemp, gpu: copy.gpuTemp, power: copy.gpuPower }}
+              />
+              {caps?.gigabyteWmi && (
+                <>
+                  <div className="toolbar">
+                    <div>
+                      <h2 className="section-title">{copy.modes}</h2>
+                      <p className="section-hint">{desktop ? copy.desktopModes : copy.modesHint}</p>
+                    </div>
+                    <label className="toggle">
+                      <input
+                        type="checkbox"
+                        checked={restore}
+                        onChange={(e) => {
+                          setRestore(e.target.checked);
+                          void api.setRestoreOnStartup(e.target.checked);
+                        }}
+                      />
+                      {copy.restoreStartup}
+                    </label>
+                  </div>
+                  <div className="mode-grid">
+                    {MODES.map((id) => (
+                      <button
+                        key={id}
+                        className={`mode ${mode === id ? "active" : ""}`}
+                        disabled={busy}
+                        onClick={() => void applyMode(id)}
+                      >
+                        <h3>
+                          <svg
+                            viewBox="0 0 24 24"
+                            width="24"
+                            height="24"
+                            fill="none"
+                            stroke="currentColor"
+                            strokeWidth="2"
+                          >
+                            <path
+                              d={
+                                {
+                                  quiet: "M20 3Q1 3 5 18Q19 23 20 3ZM2 22L15 9",
+                                  normal: "M2 12L7 12L10 4L14 20L17 12H22",
+                                  gaming: "M14 2L4 14H11L9 22L20 9H13Z",
+                                  maximum: "M3 18L12 10L21 18M3 11L12 3L21 11",
+                                }[id]
+                              }
+                            />
+                          </svg>
+                          {modeLabel[id]}
+                        </h3>
+                        <p>
+                          {id === "quiet"
+                            ? copy.quietDesc
+                            : id === "normal"
+                              ? copy.normalDesc
+                              : id === "gaming"
+                                ? copy.gamingDesc
+                                : copy.maximumDesc}
+                        </p>
+                      </button>
+                    ))}
+                  </div>
+                  <p className="footer-note">{copy.safety}</p>
+                </>
+              )}{" "}
             </>
           )}
 
@@ -427,7 +638,11 @@ export default function App() {
                 <section className="panel">
                   <div className="mode-pills">
                     {(["static", "breathing", "wave", "off"] as const).map((id) => (
-                      <button key={id} className={`pill ${rgbMode === id ? "active" : ""}`} onClick={() => setRgbMode(id)}>
+                      <button
+                        key={id}
+                        className={`pill ${rgbMode === id ? "active" : ""}`}
+                        onClick={() => lighting({ mode: id })}
+                      >
                         {copy[id]}
                       </button>
                     ))}
@@ -437,11 +652,16 @@ export default function App() {
                       <span>{copy.color}</span>
                       <span>{color}</span>
                     </label>
-                    <input type="color" value={color} onChange={(e) => setColor(e.target.value)} />
+                    <input type="color" value={color} onChange={(e) => lighting({ color: e.target.value }, true)} />
                   </div>
                   <div className="presets">
                     {PRESETS.map((preset) => (
-                      <button key={preset} className="swatch" style={{ background: preset }} onClick={() => setColor(preset)} />
+                      <button
+                        key={preset}
+                        className="swatch"
+                        style={{ background: preset }}
+                        onClick={() => lighting({ color: preset })}
+                      />
                     ))}
                   </div>
                   <div className="field">
@@ -449,27 +669,65 @@ export default function App() {
                       <span>{copy.brightness}</span>
                       <span>{brightness}%</span>
                     </label>
-                    <input type="range" min={0} max={100} value={brightness} onChange={(e) => setBrightness(Number(e.target.value))} />
+                    <input
+                      type="range"
+                      min={0}
+                      max={100}
+                      value={brightness}
+                      onChange={(e) => lighting({ brightness: +e.target.value })}
+                    />
                   </div>
                   <div className="field">
                     <label>
                       <span>{copy.speed}</span>
                       <span>{speed}</span>
                     </label>
-                    <input type="range" min={1} max={10} value={speed} onChange={(e) => setSpeed(Number(e.target.value))} />
+                    <input
+                      type="range"
+                      min={1}
+                      max={10}
+                      value={speed}
+                      onChange={(e) => lighting({ speed: +e.target.value })}
+                    />
                   </div>
-                  <button className="pill active" disabled={busy} onClick={() => void applyRgb()}>
-                    {copy.applyRgb}
-                  </button>
+                  <small className="sync">{live.status === "pending" ? "…" : live.status && copy[live.status]}</small>
                 </section>
                 <section className="panel">
-                  <KeyboardPreview mode={rgbMode} color={color} brightness={brightness} />
+                  <KeyboardPreview speed={speed} mode={rgbMode} color={color} brightness={brightness} />
                 </section>
               </div>
             </>
           )}
 
-          {tab === "power" && power && (
+          {tab === "power" && (
+            <section className="panel toolbar">
+              <label className="toggle">
+                <input
+                  type="checkbox"
+                  checked={startup}
+                  onChange={(e) => {
+                    const value = e.target.checked;
+                    if (preview) setStartup(value);
+                    else
+                      void api
+                        .setStartup(value)
+                        .then((c) => {
+                          setConfig(c);
+                          setStartup(c.autostart);
+                        })
+                        .catch(() => setFailed(true));
+                  }}
+                />
+                {copy.startup}
+              </label>
+              {selector && (
+                <label>
+                  {copy.rate} · {screen?.width} × {screen?.height} {selector}
+                </label>
+              )}
+            </section>
+          )}
+          {tab === "power" && caps?.powerOptions && power && (
             <>
               <h1 className="section-title">{copy.powerTitle}</h1>
               <p className="section-hint">{copy.powerHint}</p>
@@ -493,7 +751,12 @@ export default function App() {
                   <button
                     key={plan.guid}
                     className={`pill ${plan.active ? "active" : ""}`}
-                    onClick={() => void api.setPowerPlan(plan.guid).then(setPower).catch(() => undefined)}
+                    onClick={() =>
+                      void api
+                        .setPowerPlan(plan.guid)
+                        .then(setPower)
+                        .catch(() => undefined)
+                    }
                   >
                     {plan.name}
                   </button>
@@ -511,7 +774,9 @@ export default function App() {
                     min={50}
                     max={100}
                     value={power.processor.maxAc}
-                    onChange={(e) => setPower({ ...power, processor: { ...power.processor, maxAc: Number(e.target.value) } })}
+                    onChange={(e) =>
+                      setPower({ ...power, processor: { ...power.processor, maxAc: Number(e.target.value) } })
+                    }
                   />
                 </div>
                 <div className="field">
@@ -524,7 +789,9 @@ export default function App() {
                     min={50}
                     max={100}
                     value={power.processor.maxDc}
-                    onChange={(e) => setPower({ ...power, processor: { ...power.processor, maxDc: Number(e.target.value) } })}
+                    onChange={(e) =>
+                      setPower({ ...power, processor: { ...power.processor, maxDc: Number(e.target.value) } })
+                    }
                   />
                 </div>
                 <label className="toggle">
@@ -565,35 +832,46 @@ export default function App() {
                 </button>
               </section>
               <section className="panel">
-                <label className="toggle">
-                  <input
-                    type="checkbox"
-                    checked={config?.autoSwitchOnPowerSource ?? false}
-                    onChange={(e) => {
-                      const enabled = e.target.checked;
-                      const acMode = config?.acMode ?? "gaming";
-                      const batteryMode = config?.batteryMode ?? "quiet";
-                      void api.setPowerAutoswitch(enabled, acMode, batteryMode).then(setConfig).catch(() => undefined);
-                    }}
-                  />
-                  {copy.autoSwitch}
-                </label>
-                <div className="mode-pills">
-                  {MODES.map((id) => (
-                    <button
-                      key={`ac-${id}`}
-                      className={`pill ${config?.acMode === id ? "active" : ""}`}
-                      onClick={() =>
-                        void api
-                          .setPowerAutoswitch(config?.autoSwitchOnPowerSource ?? false, id, config?.batteryMode ?? "quiet")
-                          .then(setConfig)
-                          .catch(() => undefined)
-                      }
-                    >
-                      {copy.acMode}: {modeLabel[id]}
-                    </button>
-                  ))}
-                </div>
+                {caps?.gigabyteWmi && (
+                  <>
+                    <label className="toggle">
+                      <input
+                        type="checkbox"
+                        checked={config?.autoSwitchOnPowerSource ?? false}
+                        onChange={(e) => {
+                          const enabled = e.target.checked;
+                          const acMode = config?.acMode ?? "gaming";
+                          const batteryMode = config?.batteryMode ?? "quiet";
+                          void api
+                            .setPowerAutoswitch(enabled, acMode, batteryMode)
+                            .then(setConfig)
+                            .catch(() => undefined);
+                        }}
+                      />
+                      {copy.autoSwitch}
+                    </label>
+                    <div className="mode-pills">
+                      {MODES.map((id) => (
+                        <button
+                          key={`ac-${id}`}
+                          className={`pill ${config?.acMode === id ? "active" : ""}`}
+                          onClick={() =>
+                            void api
+                              .setPowerAutoswitch(
+                                config?.autoSwitchOnPowerSource ?? false,
+                                id,
+                                config?.batteryMode ?? "quiet",
+                              )
+                              .then(setConfig)
+                              .catch(() => undefined)
+                          }
+                        >
+                          {copy.acMode}: {modeLabel[id]}
+                        </button>
+                      ))}
+                    </div>
+                  </>
+                )}
                 <div className="field">
                   <label>
                     {copy.displayOff} {copy.ac}
@@ -652,6 +930,9 @@ export default function App() {
 
           {tab === "hw" && hardware && (
             <>
+              <button className="pill" onClick={() => void checkUpdates()}>
+                {copy.checkUpdate} · v{update?.currentVersion ?? "0.3.0"}
+              </button>
               <h1 className="section-title">{copy.hwTitle}</h1>
               <div className="cards">
                 <article className="metric">
@@ -675,40 +956,45 @@ export default function App() {
                   </strong>
                 </article>
               </div>
-              <section className="panel">
-                <h2>{copy.gpuPanel}</h2>
-                <p>
-                  {telemetry?.gpu.name} · {copy.driver} {telemetry?.gpu.driverVersion ?? "—"} · {copy.util}{" "}
-                  {fmt(telemetry?.gpu.utilizationPct)}% · {copy.vram} {fmt(telemetry?.gpu.memoryUsedMb)}/
-                  {fmt(telemetry?.gpu.memoryTotalMb)} MB · {copy.clocks} {fmt(telemetry?.gpu.clockCoreMhz)}/
-                  {fmt(telemetry?.gpu.clockMemMhz)} MHz
-                </p>
-                {telemetry?.gpu.powerLimitAdjustable ? (
-                  <>
-                    <div className="field">
-                      <label>
-                        {copy.powerSlider}
-                        <span>{gpuLimit}W</span>
-                      </label>
-                      <input
-                        type="range"
-                        min={Math.round(telemetry.gpu.powerMinLimitW ?? 100)}
-                        max={Math.round(telemetry.gpu.maxPowerLimitW ?? 400)}
-                        value={gpuLimit}
-                        onChange={(e) => setGpuLimit(Number(e.target.value))}
-                      />
-                    </div>
-                    <button className="pill active" onClick={() => void api.setGpuPowerLimit(gpuLimit).catch(() => undefined)}>
-                      {copy.applyPower}
-                    </button>
-                    <button className="pill" onClick={() => void api.resetGpuPowerLimit().catch(() => undefined)}>
-                      {copy.resetDefault}
-                    </button>
-                  </>
-                ) : (
-                  <p className="section-hint">{copy.laptopLock}</p>
-                )}
-              </section>
+              {telemetry?.gpu.name && (
+                <section className="panel">
+                  <h2>{copy.gpuPanel}</h2>
+                  <p>
+                    {telemetry?.gpu.name} · {copy.driver} {telemetry?.gpu.driverVersion ?? "—"} · {copy.util}{" "}
+                    {fmt(telemetry?.gpu.utilizationPct)}% · {copy.vram} {fmt(telemetry?.gpu.memoryUsedMb)}/
+                    {fmt(telemetry?.gpu.memoryTotalMb)} MB · {copy.clocks} {fmt(telemetry?.gpu.clockCoreMhz)}/
+                    {fmt(telemetry?.gpu.clockMemMhz)} MHz
+                  </p>
+                  {caps?.desktopGpuPower && telemetry?.gpu.powerLimitAdjustable ? (
+                    <>
+                      <div className="field">
+                        <label>
+                          {copy.powerSlider}
+                          <span>{gpuLimit}W</span>
+                        </label>
+                        <input
+                          type="range"
+                          min={Math.round(telemetry.gpu.powerMinLimitW ?? 100)}
+                          max={Math.round(telemetry.gpu.maxPowerLimitW ?? 400)}
+                          value={gpuLimit}
+                          onChange={(e) => setGpuLimit(Number(e.target.value))}
+                        />
+                      </div>
+                      <button
+                        className="pill active"
+                        onClick={() => void api.setGpuPowerLimit(gpuLimit).catch(() => undefined)}
+                      >
+                        {copy.applyPower}
+                      </button>
+                      <button className="pill" onClick={() => void api.resetGpuPowerLimit().catch(() => undefined)}>
+                        {copy.resetDefault}
+                      </button>
+                    </>
+                  ) : (
+                    !desktop && <p className="section-hint">{copy.laptopLock}</p>
+                  )}
+                </section>
+              )}
               <div className="mode-pills">
                 <button className="pill" onClick={() => void api.openSystemTarget("device")}>
                   {copy.openDevmgr}
@@ -723,14 +1009,22 @@ export default function App() {
             </>
           )}
 
-          {tab === "drivers" && (
+          {tab === "hw" && caps?.driverCenter && (
             <>
               <div className="toolbar">
                 <div>
                   <h1 className="section-title">{copy.driversTitle}</h1>
                   <p className="section-hint">{copy.driversHint}</p>
                 </div>
-                <button className="pill" onClick={() => void api.drivers().then(setDrivers).catch(() => undefined)}>
+                <button
+                  className="pill"
+                  onClick={() =>
+                    void api
+                      .drivers()
+                      .then(setDrivers)
+                      .catch(() => undefined)
+                  }
+                >
                   {copy.refresh}
                 </button>
               </div>
@@ -742,7 +1036,7 @@ export default function App() {
                 <div className="driver-grid">
                   {(drivers?.drivers ?? []).map((row) => (
                     <article key={`${row.category}-${row.name}`} className="metric">
-                      <label>{row.category}</label>
+                      <label>{driverLabel(lang, row.category, row.category)}</label>
                       <strong>{row.name}</strong>
                       <p className="section-hint">
                         {row.version ?? "—"} · {row.date ?? ""}
@@ -778,7 +1072,7 @@ export default function App() {
                 <div className="mode-pills">
                   {(drivers?.links ?? []).map((link) => (
                     <button key={link.id} className="pill" onClick={() => void api.openSystemTarget(link.url)}>
-                      {link.label}
+                      {driverLabel(lang, link.id, link.label)}
                     </button>
                   ))}
                 </div>

@@ -8,7 +8,7 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     let lang = app.state::<AppState>().config.lock().language.clone();
     let menu = build_menu(app, &lang)?;
 
-    let mut builder = TrayIconBuilder::new()
+    let mut builder = TrayIconBuilder::with_id("a16")
         .menu(&menu)
         .tooltip("A16 Command")
         .show_menu_on_left_click(false)
@@ -41,6 +41,14 @@ pub fn setup_tray(app: &AppHandle) -> tauri::Result<()> {
     Ok(())
 }
 
+pub fn refresh_menu(app: &AppHandle) -> tauri::Result<()> {
+    if let Some(tray) = app.tray_by_id("a16") {
+        let lang = app.state::<AppState>().config.lock().language.clone();
+        tray.set_menu(Some(build_menu(app, &lang)?))?;
+    }
+    Ok(())
+}
+
 fn build_menu(app: &AppHandle, lang: &str) -> tauri::Result<Menu<tauri::Wry>> {
     let ko = lang != "en";
     let show = MenuItem::with_id(app, "show", if ko { "창 표시" } else { "Show window" }, true, None::<&str>)?;
@@ -52,6 +60,9 @@ fn build_menu(app: &AppHandle, lang: &str) -> tauri::Result<Menu<tauri::Wry>> {
     let quit = MenuItem::with_id(app, "quit", if ko { "종료" } else { "Exit" }, true, None::<&str>)?;
     let sep1 = PredefinedMenuItem::separator(app)?;
     let sep2 = PredefinedMenuItem::separator(app)?;
+    if !app.state::<AppState>().gigabyte_wmi_present() {
+        return Menu::with_items(app, &[&show, &hide, &sep1, &quit]);
+    }
     Menu::with_items(
         app,
         &[&show, &hide, &sep1, &quiet, &normal, &gaming, &maximum, &sep2, &quit],

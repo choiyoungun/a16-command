@@ -4,7 +4,7 @@ version = 3
 
 [[package]]
 name = "a16-command"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "hidapi",
  "log",
@@ -17,6 +17,7 @@ dependencies = [
  "thiserror 2.0.21",
  "ureq",
  "windows",
+ "windows-sys 0.61.2",
  "wmi",
 ]
 

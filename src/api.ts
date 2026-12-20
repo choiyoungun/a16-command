@@ -4,6 +4,8 @@ export type PerfMode = "quiet" | "normal" | "gaming" | "maximum";
 export type RgbMode = "static" | "breathing" | "wave" | "off";
 
 export interface AppConfig {
+  autostart: boolean;
+  startMinimized: boolean;
   language: "ko" | "en";
   lastMode: PerfMode;
   restoreModeOnStartup: boolean;
@@ -49,6 +51,7 @@ export interface GpuTelemetry {
 }
 
 export interface TelemetrySnapshot {
+  mode?: PerfMode;
   cpuTempC: number | null;
   gpuTempC: number | null;
   cpuFanRpm: number | null;
@@ -165,7 +168,54 @@ export const emptyGpu = (): GpuTelemetry => ({
   error: null,
 });
 
+export interface Capabilities {
+  deviceKind: "desktop" | "laptop";
+  acpiControl: boolean;
+  gigabyteWmi: boolean;
+  rgbKeyboard: boolean;
+  displayRefresh: boolean;
+  powerOptions: boolean;
+  razerMouse: boolean;
+  desktopGpuPower: boolean;
+  driverCenter: boolean;
+}
+export interface DisplayInfo {
+  currentHz: number;
+  supportedHz: number[];
+  width: number;
+  height: number;
+}
+export interface Lighting {
+  effect: string | null;
+  color: string | null;
+  brightness: number;
+}
+export interface MouseStatus {
+  logo: Lighting | null;
+  scroll: Lighting | null;
+  available: boolean;
+  name: string;
+  battery: number | null;
+  charging: boolean | null;
+  dpi: number | null;
+  pollingRate: number | null;
+}
 export const api = {
+  caps: () => invoke<Capabilities>("get_capabilities"),
+  display: () => invoke<DisplayInfo>("get_display_refresh_rates"),
+  changeRate: (hz: number) => invoke<number>("set_display_refresh_rate", { hz }),
+  startup: () => invoke<boolean>("get_autostart"),
+  setStartup: (enabled: boolean) => invoke<AppConfig>("set_autostart", { enabled }),
+  mouse: () => invoke<MouseStatus>("get_razer_mouse_status"),
+  dpi: (dpi: number) => invoke<void>("set_razer_mouse_dpi", { dpi }),
+  polling: (hz: number) => invoke<void>("set_razer_mouse_polling_rate", { hz }),
+  lighting: (zone: string, effect: string, color: string, brightness: number) =>
+    invoke<void>("set_razer_mouse_rgb", {
+      zone,
+      effect,
+      rgb: [1, 3, 5].map((i) => parseInt(color.slice(i, i + 2), 16)),
+      brightness: Math.round(brightness * 2.55),
+    }),
   bootstrap: () => invoke<BootstrapPayload>("bootstrap"),
   telemetry: () => invoke<TelemetrySnapshot>("get_telemetry"),
   setMode: (mode: PerfMode) => invoke<PerfMode>("set_mode", { mode }),
@@ -173,8 +223,7 @@ export const api = {
   hidStatus: () => invoke<HidStatus>("get_hid_status"),
   setRgb: (request: RgbRequest) => invoke<HidStatus>("set_rgb", { request }),
   setLanguage: (language: "ko" | "en") => invoke<AppConfig>("set_language", { language }),
-  setRestoreOnStartup: (enabled: boolean) =>
-    invoke<AppConfig>("set_restore_on_startup", { enabled }),
+  setRestoreOnStartup: (enabled: boolean) => invoke<AppConfig>("set_restore_on_startup", { enabled }),
   setPowerAutoswitch: (enabled: boolean, acMode: PerfMode, batteryMode: PerfMode) =>
     invoke<AppConfig>("set_power_autoswitch", { enabled, acMode, batteryMode }),
   setWindowVisible: (visible: boolean) => invoke("set_window_visible", { visible }),

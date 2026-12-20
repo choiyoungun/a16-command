@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Optional release tag to publish (example v0.2.0)
+        description: Optional release tag to publish (example v0.3.0)
         required: false
         type: string
 
@@ -51,13 +51,15 @@ jobs:
         run: cargo test
 
       - name: Build Windows executable
-        run: npm run tauri build -- --no-bundle
+        run: npm run tauri build -- --bundles nsis
 
-      - name: Upload a16-command.exe
+      - name: Upload portable and NSIS builds
         uses: actions/upload-artifact@v4
         with:
           name: a16-command-windows
-          path: src-tauri/target/release/a16-command.exe
+          path: |
+            src-tauri/target/release/a16-command.exe
+            src-tauri/target/release/bundle/nsis/*-setup.exe
           if-no-files-found: error
 
       - name: Resolve release tag
@@ -78,6 +80,8 @@ jobs:
         with:
           tag_name: ${{ steps.release.outputs.tag }}
           name: A16 Command ${{ steps.release.outputs.tag }}
-          files: src-tauri/target/release/a16-command.exe
+          files: |
+            src-tauri/target/release/a16-command.exe
+            src-tauri/target/release/bundle/nsis/*-setup.exe
           generate_release_notes: true
           fail_on_unmatched_files: true
