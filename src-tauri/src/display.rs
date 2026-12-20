@@ -10,7 +10,7 @@ pub struct DisplayInfo {
 }
 
 #[cfg(windows)]
-#[tauri::command]
+#[tauri::command(async)]
 pub fn get_display_refresh_rates() -> DisplayInfo {
     use windows_sys::Win32::Graphics::Gdi::{
         EnumDisplaySettingsW, DEVMODEW, ENUM_CURRENT_SETTINGS,
@@ -55,7 +55,7 @@ pub fn get_display_refresh_rates() -> DisplayInfo {
 }
 
 #[cfg(windows)]
-#[tauri::command]
+#[tauri::command(async)]
 pub fn set_display_refresh_rate(hz: u32) -> Result<u32, String> {
     if hz <= 1 || !get_display_refresh_rates().supported_hz.contains(&hz) {
         return Err("Unsupported frequency".into());

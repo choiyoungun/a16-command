@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWindow, type Window } from "@tauri-apps/api/window";
 import {
   api,
@@ -82,6 +82,9 @@ export default function App() {
   const [, setHid] = useState<HidStatus | null>(null);
   const [hardware, setHardware] = useState<HardwareSnapshot | null>(null);
   const [diag, setDiag] = useState<DiagnosticsSnapshot | null>(null);
+  const [diagLoading, setDiagLoading] = useState(false);
+  const [diagError, setDiagError] = useState<string | null>(null);
+  const diagSeq = useRef(0);
   const [power, setPower] = useState<PowerSnapshot | null>(null);
   const [drivers, setDrivers] = useState<DriverCenterSnapshot | null>(null);
   const [update, setUpdate] = useState<UpdateCheck | null>(null);
@@ -203,7 +206,7 @@ export default function App() {
       setUpdate(await api.checkUpdates());
     } catch {
       setUpdate({
-        currentVersion: "0.4.0",
+        currentVersion: "0.4.1",
         latestVersion: null,
         updateAvailable: false,
         notes: null,
@@ -311,11 +314,17 @@ export default function App() {
   };
 
   const loadDiag = async () => {
+    const token = ++diagSeq.current;
+    setDiagLoading(true);
+    setDiagError(null);
     try {
-      setDiag(await api.diagnostics());
-    } catch {
+      const snap = await api.diagnostics();
+      if (token === diagSeq.current) setDiag(snap);
+    } catch (err) {
       if (!preview) {
-        setFailed(true);
+        // Keep the window usable: show the error inside the Diagnostics tab
+        // instead of failing the whole app.
+        if (token === diagSeq.current) setDiagError(String(err));
         return;
       }
       setDiag({
@@ -327,6 +336,8 @@ export default function App() {
         })),
         competing: { gccRunning: false, gprocRunning: false, processes: [] },
       });
+    } finally {
+      if (token === diagSeq.current) setDiagLoading(false);
     }
   };
 
@@ -447,7 +458,7 @@ export default function App() {
           <div data-tauri-drag-region>
             <strong>{copy.appName}</strong>
             <div>
-              <span>v0.4.0 · {copy.subtitle}</span>
+              <span>v0.4.1 · {copy.subtitle}</span>
             </div>
           </div>
           {caps?.gigabyteWmi && <span className="mode-badge">{modeLabel[mode]}</span>}
@@ -1048,7 +1059,7 @@ export default function App() {
           {tab === "hw" && hardware && (
             <>
               <button className="pill" onClick={() => void checkUpdates()}>
-                {copy.checkUpdate} · v{update?.currentVersion ?? "0.4.0"}
+                {copy.checkUpdate} · v{update?.currentVersion ?? "0.4.1"}
               </button>
               <h1 className="section-title">{copy.hwTitle}</h1>
               <div className="cards">
@@ -1205,10 +1216,12 @@ export default function App() {
                   <h1 className="section-title">{copy.diagTitle}</h1>
                   <p className="section-hint">{copy.diagHint}</p>
                 </div>
-                <button className="pill" onClick={() => void loadDiag()}>
-                  {copy.refresh}
+                <button className="pill" disabled={diagLoading} onClick={() => void loadDiag()}>
+                  {diagLoading ? copy.diagLoading : copy.refresh}
                 </button>
               </div>
+              {diagLoading && !diag && <div className="badge">{copy.diagLoading}</div>}
+              {diagError && <div className="badge warn">{copy.diagFailed}: {diagError}</div>}
               {gccActive && <div className="badge warn">{copy.gccWarn}</div>}
               <section className="panel">
                 <table>

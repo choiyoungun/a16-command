@@ -15,7 +15,16 @@ pub struct Capabilities {
 }
 
 #[tauri::command]
-pub async fn get_capabilities(state: tauri::State<'_, AppState>) -> Result<Capabilities, String> {
+pub async fn get_capabilities(app: tauri::AppHandle) -> Result<Capabilities, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        use tauri::Manager;
+        capabilities_blocking(&app.state::<AppState>())
+    })
+    .await
+    .map_err(|e| format!("background task failed: {e}"))?
+}
+
+fn capabilities_blocking(state: &AppState) -> Result<Capabilities, String> {
     let wmi = state.gigabyte_wmi_present();
     let hw = state.cim.hardware(wmi);
     let laptop = hw.form_factor == "laptop" || wmi;

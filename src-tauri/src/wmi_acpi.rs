@@ -147,8 +147,13 @@ impl WmiClient {
         self.tx
             .lock()
             .map_err(|_| "WMI worker mutex poisoned".to_string())?
-            .send(request)
-            .map_err(|_| "WMI worker thread is not running".to_string())?;
+            .try_send(request)
+            .map_err(|err| match err {
+                mpsc::TrySendError::Full(_) => "WMI worker is busy".to_string(),
+                mpsc::TrySendError::Disconnected(_) => {
+                    "WMI worker thread is not running".to_string()
+                }
+            })?;
         match reply_rx.recv_timeout(WMI_CALL_TIMEOUT) {
             Ok(value) => Ok(value),
             Err(RecvTimeoutError::Timeout) => Err("WMI worker timed out".into()),
