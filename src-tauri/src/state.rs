@@ -2,6 +2,8 @@ use crate::config::{load_config, save_config, AppConfig};
 use crate::error::AppResult;
 use crate::hid::{apply_rgb, hid_status, HidStatus, RgbRequest};
 use crate::modes::{PerfMode, SAFE_EXIT_MODE};
+use crate::hardware::CimClient;
+use crate::power;
 use crate::wmi_acpi::WmiClient;
 use parking_lot::Mutex;
 use std::path::PathBuf;
@@ -12,9 +14,11 @@ pub struct AppState {
     pub config_dir: PathBuf,
     pub config: Mutex<AppConfig>,
     pub wmi: WmiClient,
+    pub cim: CimClient,
     pub current_mode: Mutex<PerfMode>,
     pub window_visible: AtomicBool,
     pub last_tick: Mutex<Instant>,
+    pub last_ac_online: Mutex<Option<bool>>,
     pub exiting: AtomicBool,
 }
 
@@ -26,9 +30,11 @@ impl AppState {
             config_dir,
             config: Mutex::new(config),
             wmi: WmiClient::connect(),
+            cim: CimClient::connect(),
             current_mode: Mutex::new(mode),
             window_visible: AtomicBool::new(true),
             last_tick: Mutex::new(Instant::now()),
+            last_ac_online: Mutex::new(None),
             exiting: AtomicBool::new(false),
         }
     }
@@ -38,11 +44,43 @@ impl AppState {
         save_config(&self.config_dir, &cfg)
     }
 
+    pub fn gigabyte_wmi_present(&self) -> bool {
+        let status = self.wmi.status();
+        status.connected && !status.mock
+    }
+
     pub fn apply_mode(&self, mode: PerfMode) -> AppResult<()> {
-        self.wmi.apply_mode(mode)?;
+        if self.wmi.status().connected {
+            self.wmi.apply_mode(mode)?;
+        }
         *self.current_mode.lock() = mode;
         self.config.lock().last_mode = mode;
         self.persist()
+    }
+
+    pub fn maybe_auto_switch_power_source(&self) {
+        let cfg = self.config.lock().clone();
+        if !cfg.auto_switch_on_power_source {
+            return;
+        }
+        let battery = power::battery_status();
+        if !battery.has_battery {
+            return;
+        }
+        let mut last = self.last_ac_online.lock();
+        if *last == Some(battery.ac_online) {
+            return;
+        }
+        *last = Some(battery.ac_online);
+        drop(last);
+        let mode = if battery.ac_online {
+            cfg.ac_mode
+        } else {
+            cfg.battery_mode
+        };
+        if let Err(err) = self.apply_mode(mode) {
+            log::warn!("AC/battery auto-switch failed: {err}");
+        }
     }
 
     pub fn restore_startup_mode(&self) {
@@ -74,8 +112,10 @@ impl AppState {
         if self.exiting.swap(true, Ordering::SeqCst) {
             return;
         }
-        if let Err(err) = self.wmi.apply_mode(SAFE_EXIT_MODE) {
-            log::warn!("safe exit restore to Gaming failed: {err}");
+        if self.wmi.status().connected {
+            if let Err(err) = self.wmi.apply_mode(SAFE_EXIT_MODE) {
+                log::warn!("safe exit restore to Gaming failed: {err}");
+            }
         }
         *self.current_mode.lock() = SAFE_EXIT_MODE;
         self.config.lock().last_mode = SAFE_EXIT_MODE;

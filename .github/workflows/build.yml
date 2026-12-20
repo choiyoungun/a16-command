@@ -3,8 +3,17 @@ name: Windows build
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Optional release tag to publish (example v0.2.0)
+        required: false
+        type: string
+
+permissions:
+  contents: write
 
 jobs:
   windows:
@@ -50,3 +59,25 @@ jobs:
           name: a16-command-windows
           path: src-tauri/target/release/a16-command.exe
           if-no-files-found: error
+
+      - name: Resolve release tag
+        id: release
+        shell: bash
+        run: |
+          TAG=""
+          if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.release_tag }}" ]]; then
+            TAG="${{ inputs.release_tag }}"
+          fi
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+
+      - name: Publish GitHub Release
+        if: steps.release.outputs.tag != ''
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.release.outputs.tag }}
+          name: A16 Command ${{ steps.release.outputs.tag }}
+          files: src-tauri/target/release/a16-command.exe
+          generate_release_notes: true
+          fail_on_unmatched_files: true

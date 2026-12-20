@@ -1,14 +1,18 @@
 mod commands;
 mod config;
 mod diagnostics;
+mod drivers;
 mod error;
+mod hardware;
 mod hid;
 mod modes;
 mod nvidia;
+mod power;
 mod process;
 mod state;
 mod telemetry;
 mod tray;
+mod updater;
 mod wmi_acpi;
 
 use state::AppState;
@@ -31,8 +35,20 @@ pub fn run() {
             commands::set_rgb,
             commands::set_language,
             commands::set_restore_on_startup,
+            commands::set_power_autoswitch,
             commands::set_window_visible,
             commands::poll_interval_ms,
+            commands::get_power,
+            commands::set_power_plan,
+            commands::set_processor_power,
+            commands::set_power_timeouts,
+            commands::get_hardware,
+            commands::set_gpu_power_limit,
+            commands::reset_gpu_power_limit,
+            commands::get_drivers,
+            commands::open_system_target,
+            commands::check_updates,
+            commands::apply_update,
         ])
         .setup(|app| {
             let config_dir = app
@@ -83,5 +99,6 @@ fn spawn_resume_watch(app: tauri::AppHandle) {
         if state.detect_resume_jump() {
             state.handle_resume();
         }
+        state.maybe_auto_switch_power_source();
     });
 }
