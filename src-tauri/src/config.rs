@@ -160,7 +160,7 @@ pub fn set_autostart(
         }
         let result = cmd.arg("/f").output().map_err(|e| e.to_string())?;
         if !result.status.success() {
-            return Err(String::from_utf8_lossy(&result.stderr).into_owned());
+            return Err(crate::encoding::decode_windows_output(&result.stderr));
         }
     }
     let mut cfg = state.config.lock();

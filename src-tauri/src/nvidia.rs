@@ -137,10 +137,10 @@ fn run_nvidia_smi(args: &[&str]) -> Result<String, String> {
     hide_window(&mut cmd);
     let output = cmd.output().map_err(|e| format!("nvidia-smi: {e}"))?;
     if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stderr = crate::encoding::decode_windows_output(&output.stderr);
         return Err(format!("nvidia-smi failed: {stderr}"));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(crate::encoding::decode_windows_output(&output.stdout))
 }
 
 fn hide_window(cmd: &mut std::process::Command) {

@@ -1,5 +1,12 @@
 import { invoke } from "@tauri-apps/api/core";
 
+export interface ElevationStatus {
+  supported: boolean;
+  elevated: boolean;
+  noUacLauncher: boolean;
+}
+
+
 export type PerfMode = "quiet" | "normal" | "gaming" | "maximum";
 export type RgbMode = "static" | "breathing" | "wave" | "off";
 
@@ -241,4 +248,8 @@ export const api = {
   openSystemTarget: (kind: string) => invoke("open_system_target", { kind }),
   checkUpdates: () => invoke<UpdateCheck>("check_updates"),
   applyUpdate: (downloadUrl: string) => invoke("apply_update", { downloadUrl }),
+  elevation: () => invoke<ElevationStatus>("get_elevation_status"),
+  relaunchAsAdmin: () => invoke<void>("relaunch_as_admin"),
+  installNoUacLauncher: () => invoke<ElevationStatus>("install_no_uac_launcher"),
+  removeNoUacLauncher: () => invoke<ElevationStatus>("remove_no_uac_launcher"),
 };

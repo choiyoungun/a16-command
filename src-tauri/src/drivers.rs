@@ -158,9 +158,9 @@ fn run_powershell(script: &str) -> Result<String, String> {
     hide_window(&mut cmd);
     let output = cmd.output().map_err(|e| format!("powershell: {e}"))?;
     if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).into_owned());
+        return Err(crate::encoding::decode_windows_output(&output.stderr));
     }
-    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    Ok(crate::encoding::decode_windows_output(&output.stdout))
 }
 
 fn open_target(target: &str) -> Result<(), String> {

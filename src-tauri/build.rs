@@ -1,7 +1,9 @@
 fn main() {
     let attrs = tauri_build::Attributes::new();
 
-    // WMI GB_WMIACPI_* on this laptop requires Administrator.
+    // v0.3.1: asInvoker so desktops and non-GIGABYTE PCs start without UAC.
+    // GIGABYTE WMI GB_WMIACPI_* needs Administrator; the app offers an elevated
+    // relaunch or a no-UAC Task Scheduler launcher instead.
     // The Windows manifest is ignored on non-Windows hosts, but we still
     // gate the custom manifest so local Linux cargo check stays simple.
     #[cfg(windows)]
@@ -23,7 +25,7 @@ fn main() {
   <trustInfo xmlns="urn:schemas-microsoft-com:asm.v3">
     <security>
       <requestedPrivileges>
-        <requestedExecutionLevel level="requireAdministrator" uiAccess="false" />
+        <requestedExecutionLevel level="asInvoker" uiAccess="false" />
       </requestedPrivileges>
     </security>
   </trustInfo>

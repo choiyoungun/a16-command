@@ -558,14 +558,65 @@ th {
   letter-spacing: 0.06em;
 }
 .brand .mode-badge,
-.nav button.active,
-.pill.active {
+.nav button.active {
   background: linear-gradient(105deg, var(--accent-soft), #101724);
   color: white;
   border-color: var(--accent);
   box-shadow:
     inset 3px 0 var(--accent),
     0 0 16px var(--accent-soft);
+}
+/* Pill buttons: one uniform 1px border on every side, no inset left bar. */
+.pill {
+  border: 1px solid var(--line);
+  border-left: 1px solid var(--line);
+  box-shadow: none;
+  transition:
+    border-color 0.15s,
+    box-shadow 0.15s,
+    background 0.15s;
+}
+.pill.active {
+  background: linear-gradient(105deg, var(--accent-soft), #101724);
+  color: white;
+  border: 1px solid var(--accent);
+  border-left: 1px solid var(--accent);
+  box-shadow: 0 0 12px var(--accent-soft);
+}
+.pill:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.elevation-banner {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin: 0 0 14px;
+  padding: 10px 14px;
+  border: 1px solid var(--accent);
+  border-radius: 9px;
+  background: linear-gradient(105deg, var(--accent-soft), #101724);
+}
+.elevation-banner p {
+  margin: 2px 0 0;
+  color: var(--muted);
+  font-size: 12px;
+}
+.elevation-actions {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.elevation-note {
+  color: var(--muted);
+  font-size: 12px;
+}
+.elevation-error {
+  color: var(--rose);
+  font-size: 12px;
+  width: 100%;
 }
 select,
 input[type="number"] {

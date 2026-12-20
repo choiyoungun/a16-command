@@ -17,7 +17,7 @@ import {
 } from "./api";
 import { Mouse } from "./components/Mouse";
 import { useLive } from "./components/useLive";
-import type { Capabilities, DisplayInfo, MouseStatus } from "./api";
+import type { Capabilities, DisplayInfo, ElevationStatus, MouseStatus } from "./api";
 const preview = !("__TAURI_INTERNALS__" in window);
 import { Gauge } from "./components/Gauge";
 import { KeyboardPreview } from "./components/KeyboardPreview";
@@ -85,6 +85,9 @@ export default function App() {
   const [drivers, setDrivers] = useState<DriverCenterSnapshot | null>(null);
   const [update, setUpdate] = useState<UpdateCheck | null>(null);
   const [busy, setBusy] = useState(false);
+  const [elevation, setElevation] = useState<ElevationStatus | null>(null);
+  const [elevBusy, setElevBusy] = useState(false);
+  const [elevError, setElevError] = useState<string | null>(null);
   const [maximized, setMaximized] = useState(false);
   const [rgbMode, setRgbMode] = useState<RgbMode>("static");
   const [color, setColor] = useState("#38bdf8");
@@ -199,7 +202,7 @@ export default function App() {
       setUpdate(await api.checkUpdates());
     } catch {
       setUpdate({
-        currentVersion: "0.3.0",
+        currentVersion: "0.3.1",
         latestVersion: null,
         updateAvailable: false,
         notes: null,
@@ -397,6 +400,30 @@ export default function App() {
   const gccActive = Boolean(diag?.competing.gccRunning || diag?.competing.gprocRunning);
   const gpuMax = telemetry?.gpu.maxPowerLimitW ?? 85;
   const win = () => currentWindow();
+  useEffect(() => {
+    if (preview) {
+      setElevation({ supported: true, elevated: false, noUacLauncher: false });
+      return;
+    }
+    void api
+      .elevation()
+      .then(setElevation)
+      .catch(() => undefined);
+  }, []);
+
+  const runElevation = async (action: () => Promise<ElevationStatus | void>) => {
+    setElevBusy(true);
+    setElevError(null);
+    try {
+      const next = await action();
+      if (next) setElevation(next);
+    } catch (err) {
+      setElevError(String(err));
+    } finally {
+      setElevBusy(false);
+    }
+  };
+
   const modeLabel = useMemo(
     () => ({ quiet: copy.quiet, normal: copy.normal, gaming: copy.gaming, maximum: copy.maximum }),
     [copy],
@@ -410,7 +437,7 @@ export default function App() {
           <div data-tauri-drag-region>
             <strong>{copy.appName}</strong>
             <div>
-              <span>v0.3.0 · {copy.subtitle}</span>
+              <span>v0.3.1 · {copy.subtitle}</span>
             </div>
           </div>
           {caps?.gigabyteWmi && <span className="mode-badge">{modeLabel[mode]}</span>}
@@ -518,6 +545,35 @@ export default function App() {
                   </div>
                 )}
               </div>
+              {caps?.deviceKind === "laptop" && elevation && !elevation.elevated && (
+                <section className="elevation-banner">
+                  <div>
+                    <strong>{copy.elevTitle}</strong>
+                    <p>{copy.elevHint}</p>
+                  </div>
+                  <div className="elevation-actions">
+                    <button
+                      className="pill active"
+                      disabled={elevBusy || preview}
+                      onClick={() => void runElevation(() => api.relaunchAsAdmin())}
+                    >
+                      {copy.elevRelaunch}
+                    </button>
+                    {!elevation.noUacLauncher ? (
+                      <button
+                        className="pill"
+                        disabled={elevBusy || preview}
+                        onClick={() => void runElevation(() => api.installNoUacLauncher())}
+                      >
+                        {copy.elevPin}
+                      </button>
+                    ) : (
+                      <span className="badge ok">{copy.elevPinned}</span>
+                    )}
+                  </div>
+                  {elevError && <span className="elevation-error">{elevError}</span>}
+                </section>
+              )}
               <div className="gauge-grid">
                 {(preview || telemetry?.cpuTempC != null) && (
                   <Gauge label={copy.cpuTemp} value={telemetry?.cpuTempC ?? null} max={100} unit={copy.unitC} />
@@ -727,6 +783,50 @@ export default function App() {
               )}
             </section>
           )}
+
+          {tab === "power" && elevation?.supported && (
+            <section className="panel toolbar">
+              <div>
+                <strong>{copy.noUacTitle}</strong>
+                <p className="section-hint">{copy.noUacHint}</p>
+                <span className={`badge ${elevation.elevated ? "ok" : "warn"}`}>
+                  {elevation.elevated ? copy.elevatedNow : copy.notElevated}
+                </span>{" "}
+                <span className={`badge ${elevation.noUacLauncher ? "ok" : ""}`}>
+                  {elevation.noUacLauncher ? copy.noUacOn : copy.noUacOff}
+                </span>
+                {elevError && <p className="elevation-error">{elevError}</p>}
+              </div>
+              <div className="elevation-actions">
+                {!elevation.elevated && (
+                  <button
+                    className="pill"
+                    disabled={elevBusy || preview}
+                    onClick={() => void runElevation(() => api.relaunchAsAdmin())}
+                  >
+                    {copy.elevRelaunch}
+                  </button>
+                )}
+                {elevation.noUacLauncher ? (
+                  <button
+                    className="pill"
+                    disabled={elevBusy || preview}
+                    onClick={() => void runElevation(() => api.removeNoUacLauncher())}
+                  >
+                    {copy.noUacRemove}
+                  </button>
+                ) : (
+                  <button
+                    className="pill active"
+                    disabled={elevBusy || preview}
+                    onClick={() => void runElevation(() => api.installNoUacLauncher())}
+                  >
+                    {copy.noUacTitle}
+                  </button>
+                )}
+              </div>
+            </section>
+          )}
           {tab === "power" && caps?.powerOptions && power && (
             <>
               <h1 className="section-title">{copy.powerTitle}</h1>
@@ -931,7 +1031,7 @@ export default function App() {
           {tab === "hw" && hardware && (
             <>
               <button className="pill" onClick={() => void checkUpdates()}>
-                {copy.checkUpdate} · v{update?.currentVersion ?? "0.3.0"}
+                {copy.checkUpdate} · v{update?.currentVersion ?? "0.3.1"}
               </button>
               <h1 className="section-title">{copy.hwTitle}</h1>
               <div className="cards">

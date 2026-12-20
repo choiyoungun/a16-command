@@ -292,7 +292,7 @@ fn run_powercfg(args: &[&str]) -> Result<String, String> {
         if !output.status.success() {
             return Err(format!(
                 "powercfg failed: {}",
-                String::from_utf8_lossy(&output.stderr)
+                crate::encoding::decode_windows_output(&output.stderr)
             ));
         }
         Ok(decode_oem(&output.stdout))
@@ -301,7 +301,7 @@ fn run_powercfg(args: &[&str]) -> Result<String, String> {
 
 #[cfg(windows)]
 fn decode_oem(bytes: &[u8]) -> String {
-    String::from_utf8_lossy(bytes).into_owned()
+    crate::encoding::decode_windows_output(bytes)
 }
 
 #[cfg(windows)]

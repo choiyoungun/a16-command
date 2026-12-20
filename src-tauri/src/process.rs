@@ -52,7 +52,7 @@ fn windows_processes() -> Vec<String> {
         .creation_flags(CREATE_NO_WINDOW)
         .output();
     match output {
-        Ok(out) => String::from_utf8_lossy(&out.stdout)
+        Ok(out) => crate::encoding::decode_windows_output(&out.stdout)
             .lines()
             .filter_map(|line| {
                 let trimmed = line.trim().trim_start_matches('"');
@@ -67,7 +67,7 @@ fn windows_processes() -> Vec<String> {
 fn unix_processes() -> Vec<String> {
     let output = std::process::Command::new("ps").args(["-eo", "comm="]).output();
     match output {
-        Ok(out) => String::from_utf8_lossy(&out.stdout)
+        Ok(out) => crate::encoding::decode_windows_output(&out.stdout)
             .lines()
             .map(|s| s.trim().to_string())
             .filter(|s| !s.is_empty())

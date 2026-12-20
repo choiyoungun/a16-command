@@ -4,6 +4,8 @@ mod config;
 mod diagnostics;
 mod display;
 mod drivers;
+mod elevation;
+mod encoding;
 mod error;
 mod hardware;
 mod hid;
@@ -35,6 +37,11 @@ pub fn run() {
             display::get_display_refresh_rates,
             display::set_display_refresh_rate,
             capabilities::get_capabilities,
+            elevation::get_elevation_status,
+            elevation::relaunch_as_admin,
+            elevation::install_no_uac_launcher,
+            elevation::is_no_uac_launcher_installed,
+            elevation::remove_no_uac_launcher,
             config::get_autostart,
             config::set_autostart,
             razer_mouse::get_razer_mouse_status,
