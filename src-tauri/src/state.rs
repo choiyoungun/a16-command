@@ -90,3 +90,15 @@ impl AppState {
         hid_status()
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn app_state_is_send_sync() {
+        assert_send_sync::<AppState>();
+    }
+}

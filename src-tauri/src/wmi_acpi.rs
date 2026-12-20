@@ -1,7 +1,12 @@
 use crate::error::{AppError, AppResult};
 use crate::modes::{is_allowed_set_method, PerfMode};
 use serde::Serialize;
+#[cfg(windows)]
+use std::sync::mpsc::{self, RecvTimeoutError, SyncSender};
+#[cfg(windows)]
 use std::sync::Mutex;
+#[cfg(windows)]
+use std::time::Duration;
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -12,68 +17,96 @@ pub struct WmiStatus {
     pub message: String,
 }
 
+/// Thread-safe facade over Gigabyte ACPI WMI.
+///
+/// On Windows the COM/`WMIConnection` objects stay on a dedicated worker
+/// thread. `wmi` 0.18 removed `COMLibrary` and marks `WMIConnection` as
+/// `!Send` on purpose, so `AppState` only holds a `SyncSender`.
 pub struct WmiClient {
-    inner: Mutex<WmiInner>,
+    #[cfg(windows)]
+    tx: Mutex<SyncSender<WmiRequest>>,
+    #[cfg(not(windows))]
+    mock: MockWmi,
 }
 
-enum WmiInner {
-    #[cfg(windows)]
-    Live(windows_impl::LiveWmi),
-    #[cfg(not(windows))]
-    Mock,
-    #[cfg(windows)]
-    Disconnected(String),
+#[cfg(windows)]
+enum WmiRequest {
+    Status {
+        reply: mpsc::Sender<WmiStatus>,
+    },
+    Get {
+        method: String,
+        reply: mpsc::Sender<Result<u32, String>>,
+    },
+    Set {
+        method: String,
+        data: u8,
+        reply: mpsc::Sender<Result<(), String>>,
+    },
+    Reconnect {
+        reply: mpsc::Sender<WmiStatus>,
+    },
 }
+
+#[cfg(windows)]
+const WMI_CALL_TIMEOUT: Duration = Duration::from_secs(8);
 
 impl WmiClient {
     pub fn connect() -> Self {
-        Self {
-            inner: Mutex::new(connect_inner()),
+        #[cfg(windows)]
+        {
+            let (tx, rx) = mpsc::sync_channel::<WmiRequest>(32);
+            std::thread::Builder::new()
+                .name("a16-wmi-worker".into())
+                .spawn(move || windows_impl::run_worker(rx))
+                .expect("failed to spawn WMI worker thread");
+            Self {
+                tx: Mutex::new(tx),
+            }
+        }
+        #[cfg(not(windows))]
+        {
+            Self { mock: MockWmi }
         }
     }
 
     pub fn reconnect(&self) {
-        *self.inner.lock().expect("wmi mutex") = connect_inner();
+        #[cfg(windows)]
+        {
+            let _ = self.call(|reply| WmiRequest::Reconnect { reply });
+        }
     }
 
     pub fn status(&self) -> WmiStatus {
-        match &*self.inner.lock().expect("wmi mutex") {
-            #[cfg(windows)]
-            WmiInner::Live(live) => WmiStatus {
-                connected: true,
-                instance: Some(live.instance.clone()),
-                mock: false,
-                message: format!("root\\WMI {}", live.instance),
-            },
-            #[cfg(not(windows))]
-            WmiInner::Mock => WmiStatus {
-                connected: true,
-                instance: Some("MOCK\\A16".into()),
-                mock: true,
-                message: "Linux mock WMI (no hardware I/O)".into(),
-            },
-            #[cfg(windows)]
-            WmiInner::Disconnected(err) => WmiStatus {
-                connected: false,
-                instance: None,
-                mock: false,
-                message: err.clone(),
-            },
+        #[cfg(windows)]
+        {
+            self.call(|reply| WmiRequest::Status { reply })
+                .unwrap_or_else(|err| WmiStatus {
+                    connected: false,
+                    instance: None,
+                    mock: false,
+                    message: err,
+                })
+        }
+        #[cfg(not(windows))]
+        {
+            self.mock.status()
         }
     }
 
     pub fn get_u32(&self, method: &str) -> AppResult<u32> {
-        let mut guard = self.inner.lock().expect("wmi mutex");
-        match &mut *guard {
-            #[cfg(windows)]
-            WmiInner::Live(live) => live.get_u32(method).map_err(|e| {
-                // Cached handles go stale after sleep; caller may reconnect.
-                AppError::Wmi(e)
-            }),
-            #[cfg(not(windows))]
-            WmiInner::Mock => Ok(mock_get(method)),
-            #[cfg(windows)]
-            WmiInner::Disconnected(err) => Err(AppError::Wmi(err.clone())),
+        #[cfg(windows)]
+        {
+            self.call(|reply| WmiRequest::Get {
+                method: method.to_string(),
+                reply,
+            })
+            .map_err(AppError::Wmi)?
+            .map_err(AppError::Wmi)
+        }
+        #[cfg(not(windows))]
+        {
+            Ok(self.mock.get(method))
         }
     }
 
@@ -83,17 +116,20 @@ impl WmiClient {
                 "refusing WMI set method {method}: not on the A16 v1 allow-list"
             )));
         }
-        let mut guard = self.inner.lock().expect("wmi mutex");
-        match &mut *guard {
-            #[cfg(windows)]
-            WmiInner::Live(live) => live.set_u8(method, data).map_err(AppError::Wmi),
-            #[cfg(not(windows))]
-            WmiInner::Mock => {
-                let _ = data;
-                Ok(())
-            }
-            #[cfg(windows)]
-            WmiInner::Disconnected(err) => Err(AppError::Wmi(err.clone())),
+        #[cfg(windows)]
+        {
+            self.call(|reply| WmiRequest::Set {
+                method: method.to_string(),
+                data,
+                reply,
+            })
+            .map_err(AppError::Wmi)?
+            .map_err(AppError::Wmi)
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = data;
+            Ok(())
         }
     }
 
@@ -103,60 +139,84 @@ impl WmiClient {
         }
         Ok(())
     }
-}
 
-fn connect_inner() -> WmiInner {
     #[cfg(windows)]
-    {
-        match windows_impl::LiveWmi::connect() {
-            Ok(live) => WmiInner::Live(live),
-            Err(err) => WmiInner::Disconnected(err),
+    fn call<T>(&self, build: impl FnOnce(mpsc::Sender<T>) -> WmiRequest) -> Result<T, String> {
+        let (reply_tx, reply_rx) = mpsc::channel();
+        let request = build(reply_tx);
+        self.tx
+            .lock()
+            .map_err(|_| "WMI worker mutex poisoned".to_string())?
+            .send(request)
+            .map_err(|_| "WMI worker thread is not running".to_string())?;
+        match reply_rx.recv_timeout(WMI_CALL_TIMEOUT) {
+            Ok(value) => Ok(value),
+            Err(RecvTimeoutError::Timeout) => Err("WMI worker timed out".into()),
+            Err(RecvTimeoutError::Disconnected) => Err("WMI worker disconnected".into()),
         }
-    }
-    #[cfg(not(windows))]
-    {
-        WmiInner::Mock
     }
 }
 
 #[cfg(not(windows))]
-fn mock_get(method: &str) -> u32 {
-    match method {
-        "getCpuTemp" => 62,
-        "getGpuTemp1" => 58,
-        "getRpm1" => 2800,
-        "getRpm2" => 2650,
-        "GetChargePolicy" => 0,
-        "GetChargeStop" => 100,
-        "GetBatteryHealth" => 1,
-        "getFnKeyLockStatus" => 0,
-        "GetTouchPad" => 1,
-        "GetWinkeyBlocking" => 0,
-        "GetKeyBoardBackLight" => 3,
-        "GetPEGorSG" => 1,
-        "GetPEG2orSG2" => 1,
-        "GetDynamicBoostStatus" => 1,
-        "GetAIBoostStatus" => 0,
-        "GetAutoFanStatus" => 1,
-        "GetFixedFanStatus" => 0,
-        "GetStepFanStatus" => 0,
-        _ => 0,
+struct MockWmi;
+
+#[cfg(not(windows))]
+impl MockWmi {
+    fn status(&self) -> WmiStatus {
+        WmiStatus {
+            connected: true,
+            instance: Some("MOCK\\A16".into()),
+            mock: true,
+            message: "Linux mock WMI (no hardware I/O)".into(),
+        }
+    }
+
+    fn get(&self, method: &str) -> u32 {
+        match method {
+            "getCpuTemp" => 62,
+            "getGpuTemp1" => 58,
+            "getRpm1" => 2800,
+            "getRpm2" => 2650,
+            "GetChargePolicy" => 0,
+            "GetChargeStop" => 100,
+            "GetBatteryHealth" => 1,
+            "getFnKeyLockStatus" => 0,
+            "GetTouchPad" => 1,
+            "GetWinkeyBlocking" => 0,
+            "GetKeyBoardBackLight" => 3,
+            "GetPEGorSG" => 1,
+            "GetPEG2orSG2" => 1,
+            "GetDynamicBoostStatus" => 1,
+            "GetAIBoostStatus" => 0,
+            "GetAutoFanStatus" => 1,
+            "GetFixedFanStatus" => 0,
+            "GetStepFanStatus" => 0,
+            _ => 0,
+        }
     }
 }
 
 #[cfg(windows)]
 mod windows_impl {
+    use super::{WmiRequest, WmiStatus};
     use serde::Deserialize;
     use std::collections::HashMap;
+    use std::sync::mpsc::Receiver;
     use wmi::{Variant, WMIConnection};
 
     const GET_CLASS: &str = "GB_WMIACPI_Get";
     const SET_CLASS: &str = "GB_WMIACPI_Set";
     const PREFERRED_INSTANCE: &str = r"ACPI\PNP0C14\DCK_0";
 
-    pub struct LiveWmi {
+    enum Session {
+        Live(LiveWmi),
+        Disconnected(String),
+    }
+
+    struct LiveWmi {
+        // Held only on the worker thread. `WMIConnection` is !Send.
         con: WMIConnection,
-        pub instance: String,
+        instance: String,
         get_path: String,
         set_path: String,
     }
@@ -167,8 +227,84 @@ mod windows_impl {
         instance_name: String,
     }
 
+    pub fn run_worker(rx: Receiver<WmiRequest>) {
+        // wmi 0.18 no longer exports COMLibrary. Initialize COM on this
+        // worker so every WMI call stays in one apartment.
+        init_com_on_worker();
+        let mut session = Session::connect();
+
+        while let Ok(request) = rx.recv() {
+            match request {
+                WmiRequest::Status { reply } => {
+                    let _ = reply.send(session.status());
+                }
+                WmiRequest::Get { method, reply } => {
+                    let _ = reply.send(session.get_u32(&method));
+                }
+                WmiRequest::Set {
+                    method,
+                    data,
+                    reply,
+                } => {
+                    let _ = reply.send(session.set_u8(&method, data));
+                }
+                WmiRequest::Reconnect { reply } => {
+                    session = Session::connect();
+                    let _ = reply.send(session.status());
+                }
+            }
+        }
+    }
+
+    fn init_com_on_worker() {
+        use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+        // Ignore S_FALSE / RPC_E_CHANGED_MODE: WMIConnection will still
+        // call CoIncrementMTAUsage if COM was not ready.
+        let _ = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    }
+
+    impl Session {
+        fn connect() -> Self {
+            match LiveWmi::connect() {
+                Ok(live) => Self::Live(live),
+                Err(err) => Self::Disconnected(err),
+            }
+        }
+
+        fn status(&self) -> WmiStatus {
+            match self {
+                Self::Live(live) => WmiStatus {
+                    connected: true,
+                    instance: Some(live.instance.clone()),
+                    mock: false,
+                    message: format!("root\\WMI {}", live.instance),
+                },
+                Self::Disconnected(err) => WmiStatus {
+                    connected: false,
+                    instance: None,
+                    mock: false,
+                    message: err.clone(),
+                },
+            }
+        }
+
+        fn get_u32(&self, method: &str) -> Result<u32, String> {
+            match self {
+                Self::Live(live) => live.get_u32(method),
+                Self::Disconnected(err) => Err(err.clone()),
+            }
+        }
+
+        fn set_u8(&self, method: &str, data: u8) -> Result<(), String> {
+            match self {
+                Self::Live(live) => live.set_u8(method, data),
+                Self::Disconnected(err) => Err(err.clone()),
+            }
+        }
+    }
+
     impl LiveWmi {
-        pub fn connect() -> Result<Self, String> {
+        fn connect() -> Result<Self, String> {
             let con = WMIConnection::with_namespace_path("ROOT\\WMI")
                 .map_err(|e| format!("failed to open ROOT\\WMI: {e}"))?;
             let instance = find_instance(&con, GET_CLASS)?;
@@ -181,11 +317,11 @@ mod windows_impl {
             })
         }
 
-        pub fn get_u32(&self, method: &str) -> Result<u32, String> {
+        fn get_u32(&self, method: &str) -> Result<u32, String> {
             invoke_data(&self.con, &self.get_path, method, None)
         }
 
-        pub fn set_u8(&self, method: &str, data: u8) -> Result<(), String> {
+        fn set_u8(&self, method: &str, data: u8) -> Result<(), String> {
             invoke_data(&self.con, &self.set_path, method, Some(data)).map(|_| ())
         }
     }
@@ -216,7 +352,6 @@ mod windows_impl {
         let class = con
             .get_object(class_name)
             .map_err(|e| format!("get class {class_name}: {e}"))?;
-        // Get methods typically have no input signature (`get_method` returns None).
         let in_params = match class
             .get_method(method)
             .map_err(|e| format!("method {method}: {e}"))?
@@ -247,7 +382,6 @@ mod windows_impl {
     }
 
     fn put_data(params: &wmi::IWbemClassWrapper, value: u8) -> Result<(), String> {
-        // Gigabyte MOF uses `Data` on most methods; a few older methods use a typed alias.
         if params.put_property("Data", value).is_ok() {
             return Ok(());
         }
@@ -303,5 +437,25 @@ mod windows_impl {
             Variant::I8(v) => Some(*v as u32),
             _ => None,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn assert_send_sync<T: Send + Sync>() {}
+
+    #[test]
+    fn wmi_client_is_send_sync() {
+        assert_send_sync::<WmiClient>();
+    }
+
+    #[test]
+    fn mock_or_worker_status_does_not_panic() {
+        let client = WmiClient::connect();
+        let status = client.status();
+        assert!(!status.message.is_empty());
+        client.reconnect();
     }
 }
