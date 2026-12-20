@@ -1,0 +1,47 @@
+use crate::nvidia::{query_gpu, GpuTelemetry};
+use crate::wmi_acpi::WmiClient;
+use serde::Serialize;
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TelemetrySnapshot {
+    pub cpu_temp_c: Option<u32>,
+    pub gpu_temp_c: Option<u32>,
+    pub cpu_fan_rpm: Option<u32>,
+    pub gpu_fan_rpm: Option<u32>,
+    pub gpu: GpuTelemetry,
+    pub wmi_ok: bool,
+    pub errors: Vec<String>,
+}
+
+pub fn poll_telemetry(wmi: &WmiClient) -> TelemetrySnapshot {
+    let mut errors = Vec::new();
+    let cpu_temp_c = read_metric(wmi, "getCpuTemp", &mut errors);
+    let gpu_temp_c = read_metric(wmi, "getGpuTemp1", &mut errors);
+    let cpu_fan_rpm = read_metric(wmi, "getRpm1", &mut errors);
+    let gpu_fan_rpm = read_metric(wmi, "getRpm2", &mut errors);
+    let gpu = query_gpu();
+    if let Some(err) = &gpu.error {
+        errors.push(err.clone());
+    }
+
+    TelemetrySnapshot {
+        cpu_temp_c,
+        gpu_temp_c,
+        cpu_fan_rpm,
+        gpu_fan_rpm,
+        gpu,
+        wmi_ok: wmi.status().connected,
+        errors,
+    }
+}
+
+fn read_metric(wmi: &WmiClient, method: &str, errors: &mut Vec<String>) -> Option<u32> {
+    match wmi.get_u32(method) {
+        Ok(value) => Some(value),
+        Err(err) => {
+            errors.push(format!("{method}: {err}"));
+            None
+        }
+    }
+}
