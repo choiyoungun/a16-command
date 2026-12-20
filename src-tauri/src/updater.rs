@@ -4,7 +4,7 @@ use std::path::Path;
 #[cfg(windows)]
 use std::process::Command;
 
-const RELEASES_URL: &str = "https://api.github.com/repos/mssgzzang-hue/a16-command/releases/latest";
+const RELEASES_URL: &str = "https://api.github.com/repos/choiyoungun/a16-command/releases/latest";
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
