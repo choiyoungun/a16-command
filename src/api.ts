@@ -69,6 +69,8 @@ export interface GpuTelemetry {
 
 export interface TelemetrySnapshot {
   mode?: PerfMode;
+  restoring?: PerfMode | null;
+  restoreError?: string | null;
   cpuTempC: number | null;
   gpuTempC: number | null;
   cpuFanRpm: number | null;
@@ -152,6 +154,7 @@ export interface UpdateCheck {
 export interface BootstrapPayload {
   config: AppConfig;
   mode: PerfMode;
+  restoring: PerfMode | null;
   wmi: WmiStatus;
   hid: HidStatus;
   hardware: HardwareSnapshot;

@@ -126,6 +126,8 @@ export default function App() {
   const [startup, setStartup] = useState(false);
   const [failed, setFailed] = useState(false);
   const [modeError, setModeError] = useState<string | null>(null);
+  const [pendingMode, setPendingMode] = useState<PerfMode | null>(null);
+  const [restoring, setRestoring] = useState<PerfMode | null>(null);
   const live = useLive();
   useEffect(() => {
     if (preview) return;
@@ -180,6 +182,7 @@ export default function App() {
     try {
       const snap = await api.telemetry();
       if (snap.mode) setMode(snap.mode);
+      setRestoring(snap.restoring ?? null);
       setTelemetry(snap);
       setHistory((prev) => [
         ...prev.filter((v) => Date.now() - v.time < 60000),
@@ -212,7 +215,7 @@ export default function App() {
       setUpdate(await api.checkUpdates());
     } catch {
       setUpdate({
-        currentVersion: "0.4.5",
+        currentVersion: "0.4.6",
         latestVersion: null,
         updateAvailable: false,
         notes: null,
@@ -231,6 +234,7 @@ export default function App() {
         if (cancelled) return;
         setLang(boot.config.language === "en" ? "en" : "ko");
         setMode(boot.mode);
+        setRestoring(boot.restoring);
         setRestore(boot.config.restoreModeOnStartup);
         setConfig(boot.config);
         if (boot.config.rgb) {
@@ -404,11 +408,14 @@ export default function App() {
   const applyMode = async (next: PerfMode) => {
     setBusy(true);
     setModeError(null);
+    setPendingMode(next);
+    setRestoring(null);
     try {
       setMode(preview ? next : await api.setMode(next));
     } catch (err) {
       setModeError(`${copy.modeFailed} ${String(err)}`);
     } finally {
+      setPendingMode(null);
       setBusy(false);
     }
   };
@@ -474,18 +481,27 @@ export default function App() {
     [copy],
   );
 
+  // Mode being applied right now, by a click or by the startup restore.
+  const applying = pendingMode ?? restoring;
+  const shownMode = applying ?? mode;
+
   return (
-    <div className={`app-shell theme-${mode}`}>
+    <div className={`app-shell theme-${shownMode}`}>
       <header className="titlebar" data-tauri-drag-region>
         <div className="brand" data-tauri-drag-region>
           <div className="brand-mark" />
           <div data-tauri-drag-region>
             <strong>{copy.appName}</strong>
             <div>
-              <span>v0.4.5 · {copy.subtitle}</span>
+              <span>v0.4.6 · {copy.subtitle}</span>
             </div>
           </div>
-          {caps?.gigabyteWmi && <span className="mode-badge">{modeLabel[mode]}</span>}
+          {caps?.gigabyteWmi && (
+            <span className="mode-badge">
+              {modeLabel[shownMode]}
+              {applying && ` · ${copy.applying}`}
+            </span>
+          )}
           {caps && <span className="badge">{desktop ? copy.desktopBadge : copy.laptopBadge}</span>}
           {preview && copy.preview}
           {failed && <button onClick={() => setFailed(false)}>{copy.error}</button>}
@@ -695,7 +711,7 @@ export default function App() {
                     {MODES.map((id) => (
                       <button
                         key={id}
-                        className={`mode ${mode === id ? "active" : ""}`}
+                        className={`mode ${shownMode === id ? "active" : ""}`}
                         disabled={busy}
                         onClick={() => void applyMode(id)}
                       >
@@ -722,7 +738,9 @@ export default function App() {
                           {modeLabel[id]}
                         </h3>
                         <p>
-                          {id === "quiet"
+                          {applying === id
+                            ? copy.applying
+                            : id === "quiet"
                             ? copy.quietDesc
                             : id === "normal"
                               ? copy.normalDesc
@@ -734,6 +752,11 @@ export default function App() {
                     ))}
                   </div>
                   {modeError && <p className="elevation-error">{modeError}</p>}
+                  {!modeError && !applying && telemetry?.restoreError && (
+                    <p className="elevation-error">
+                      {copy.restoreFailed} {telemetry.restoreError}
+                    </p>
+                  )}
                   <p className="footer-note">{copy.safety}</p>
                 </>
               )}{" "}
@@ -1099,7 +1122,7 @@ export default function App() {
           {tab === "hw" && hardware && (
             <>
               <button className="pill" onClick={() => void checkUpdates()}>
-                {copy.checkUpdate} · v{update?.currentVersion ?? "0.4.5"}
+                {copy.checkUpdate} · v{update?.currentVersion ?? "0.4.6"}
               </button>
               <h1 className="section-title">{copy.hwTitle}</h1>
               <div className="cards">
