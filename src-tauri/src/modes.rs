@@ -94,6 +94,9 @@ pub const ALLOWED_SET_METHODS: &[&str] = &[
     "SetNvThermalTarget",
     "SetFixedFanSpeed",
     "SetGPUFanDuty",
+    // Battery charge limit (charge.rs)
+    "SetChargePolicy",
+    "SetChargeStop",
 ];
 
 pub const FORBIDDEN_SET_METHODS: &[&str] = &["SetFanAdjustStatus", "SetNvPowerConfig"];

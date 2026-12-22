@@ -10,6 +10,7 @@
 - Four verified performance modes: Quiet, Normal, Gaming, Maximum
 - Live CPU/GPU temperatures, fan RPM, and NVIDIA power telemetry
 - Keyboard RGB: Static, Breathing, Wave, Off, brightness, speed
+- Battery charge limit (60 / 80 / 100%) through the BIOS `SetChargePolicy` / `SetChargeStop` methods
 - Read-only diagnostics for extra BIOS FB06 WMI getters
 - Frameless dark window, system tray, single instance, close-to-tray
 - Re-applies the last mode after startup and after sleep/hibernate resume

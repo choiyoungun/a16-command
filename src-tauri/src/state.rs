@@ -100,6 +100,7 @@ impl AppState {
         if let Err(err) = self.wmi.apply_mode(mode) {
             log::warn!("resume mode re-apply failed: {err}");
         }
+        self.restore_charge_limit();
         if self.color_cycle.is_running() {
             // Re-open the LampArray handle after resume.
             let saved = self.config.lock().rgb.clone();

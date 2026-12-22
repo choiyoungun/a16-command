@@ -20,6 +20,14 @@ export interface AppConfig {
   acMode: PerfMode;
   batteryMode: PerfMode;
   rgb?: RgbRequest | null;
+  chargeLimit?: number | null;
+}
+
+export interface ChargeLimitStatus {
+  available: boolean;
+  active: number | null;
+  saved: number | null;
+  error: string | null;
 }
 
 export interface WmiStatus {
@@ -286,6 +294,8 @@ export const api = {
   checkUpdates: () => invoke<UpdateCheck>("check_updates"),
   applyUpdate: (downloadUrl: string) => invoke("apply_update", { downloadUrl }),
   elevation: () => invoke<ElevationStatus>("get_elevation_status"),
+  chargeLimit: () => invoke<ChargeLimitStatus>("get_charge_limit"),
+  setChargeLimit: (percent: number) => invoke<ChargeLimitStatus>("set_charge_limit", { percent }),
   relaunchAsAdmin: () => invoke<void>("relaunch_as_admin"),
   installNoUacLauncher: () => invoke<ElevationStatus>("install_no_uac_launcher"),
   removeNoUacLauncher: () => invoke<ElevationStatus>("remove_no_uac_launcher"),

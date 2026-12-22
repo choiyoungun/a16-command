@@ -16,6 +16,7 @@ import {
   type UpdateCheck,
   type WmiStatus,
 } from "./api";
+import { ChargeLimit } from "./components/ChargeLimit";
 import { Mouse } from "./components/Mouse";
 import { Catalog, Stabilization } from "./components/Maintenance";
 import { useLive } from "./components/useLive";
@@ -210,7 +211,7 @@ export default function App() {
       setUpdate(await api.checkUpdates());
     } catch {
       setUpdate({
-        currentVersion: "0.4.2",
+        currentVersion: "0.4.3",
         latestVersion: null,
         updateAvailable: false,
         notes: null,
@@ -477,7 +478,7 @@ export default function App() {
           <div data-tauri-drag-region>
             <strong>{copy.appName}</strong>
             <div>
-              <span>v0.4.2 · {copy.subtitle}</span>
+              <span>v0.4.3 · {copy.subtitle}</span>
             </div>
           </div>
           {caps?.gigabyteWmi && <span className="mode-badge">{modeLabel[mode]}</span>}
@@ -892,6 +893,9 @@ export default function App() {
                     : ""}
                 </p>
               </section>
+              {power.battery.hasBattery && hardware?.boardManufacturer?.toUpperCase().includes("GIGABYTE") && (
+                <ChargeLimit lang={lang} elevated={elevation?.elevated ?? false} />
+              )}
               <h2 className="section-title">{copy.plans}</h2>
               <div className="mode-pills">
                 {power.plans.map((plan) => (
@@ -1078,7 +1082,7 @@ export default function App() {
           {tab === "hw" && hardware && (
             <>
               <button className="pill" onClick={() => void checkUpdates()}>
-                {copy.checkUpdate} · v{update?.currentVersion ?? "0.4.2"}
+                {copy.checkUpdate} · v{update?.currentVersion ?? "0.4.3"}
               </button>
               <h1 className="section-title">{copy.hwTitle}</h1>
               <div className="cards">
