@@ -121,10 +121,13 @@ export interface DriverCenterSnapshot {
     manufacturer: string | null;
     category: string;
   }[];
-  pending: { title: string; kind: string }[];
-  pendingError: string | null;
   links: { id: string; label: string; url: string }[];
   mock: boolean;
+}
+
+export interface PendingUpdatesSnapshot {
+  items: { title: string; kind: string }[];
+  error: string | null;
 }
 
 export interface UpdateCheck {
@@ -278,6 +281,7 @@ export const api = {
   setGpuPowerLimit: (watts: number) => invoke<GpuTelemetry>("set_gpu_power_limit", { watts }),
   resetGpuPowerLimit: () => invoke<GpuTelemetry>("reset_gpu_power_limit"),
   drivers: () => invoke<DriverCenterSnapshot>("get_drivers"),
+  pendingUpdates: () => invoke<PendingUpdatesSnapshot>("get_pending_updates"),
   openSystemTarget: (kind: string) => invoke("open_system_target", { kind }),
   checkUpdates: () => invoke<UpdateCheck>("check_updates"),
   applyUpdate: (downloadUrl: string) => invoke("apply_update", { downloadUrl }),

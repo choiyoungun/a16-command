@@ -1,6 +1,6 @@
 use crate::config::AppConfig;
 use crate::diagnostics::{read_diagnostics, DiagnosticsSnapshot};
-use crate::drivers::{self, DriverCenterSnapshot};
+use crate::drivers::{self, DriverCenterSnapshot, PendingUpdatesSnapshot};
 use crate::error::AppResult;
 use crate::hardware::HardwareSnapshot;
 use crate::hid::{HidStatus, RgbRequest};
@@ -228,6 +228,11 @@ pub async fn get_drivers(app: AppHandle) -> Result<DriverCenterSnapshot, String>
         drivers::scan(&state.cim, state.gigabyte_wmi_present())
     })
     .await
+}
+
+#[tauri::command(async)]
+pub async fn get_pending_updates() -> Result<PendingUpdatesSnapshot, String> {
+    blocking(drivers::pending_updates).await
 }
 
 #[tauri::command(async)]
