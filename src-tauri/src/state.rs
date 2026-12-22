@@ -26,13 +26,14 @@ pub struct AppState {
 impl AppState {
     pub fn new(config_dir: PathBuf) -> Self {
         let config = load_config(&config_dir);
-        let mode = config.last_mode;
         Self {
             config_dir,
             config: Mutex::new(config),
             wmi: WmiClient::connect(),
             cim: CimClient::connect(),
-            current_mode: Mutex::new(mode),
+            // The last exit left the BIOS in this mode. The saved mode is shown
+            // only once `restore_startup_mode` has applied it.
+            current_mode: Mutex::new(SAFE_EXIT_MODE),
             window_visible: AtomicBool::new(true),
             last_tick: Mutex::new(Instant::now()),
             last_ac_online: Mutex::new(None),
@@ -125,6 +126,8 @@ impl AppState {
         jumped
     }
 
+    /// Put the hardware back in Gaming. The saved mode stays as the user chose
+    /// it, so the next launch can re-apply it.
     pub fn safe_exit(&self) {
         if self.exiting.swap(true, Ordering::SeqCst) {
             return;
@@ -136,7 +139,6 @@ impl AppState {
             }
         }
         *self.current_mode.lock() = SAFE_EXIT_MODE;
-        self.config.lock().last_mode = SAFE_EXIT_MODE;
         let _ = self.persist();
     }
 
@@ -202,6 +204,24 @@ mod tests {
         assert!(state.apply_mode(other).is_err());
         assert_eq!(*state.current_mode.lock(), before);
         assert_eq!(state.config.lock().last_mode, before);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn exit_keeps_the_saved_mode_for_the_next_launch() {
+        let dir = std::env::temp_dir().join(format!("a16-exit-test-{}", std::process::id()));
+        let state = AppState::new(dir.clone());
+        if state.gigabyte_wmi_present() {
+            // Never switch modes on a real GIGABYTE laptop.
+            return;
+        }
+        state.config.lock().last_mode = PerfMode::Quiet;
+        state.safe_exit();
+        assert_eq!(load_config(&dir).last_mode, PerfMode::Quiet);
+        // Until the restore has run, the next launch shows what the BIOS has.
+        let next = AppState::new(dir.clone());
+        assert_eq!(next.config.lock().last_mode, PerfMode::Quiet);
+        assert_eq!(*next.current_mode.lock(), SAFE_EXIT_MODE);
         let _ = std::fs::remove_dir_all(dir);
     }
 }
