@@ -24,6 +24,7 @@ use tauri::{AppHandle, Manager, State};
 pub struct BootstrapPayload {
     pub config: AppConfig,
     pub mode: PerfMode,
+    pub restoring: Option<PerfMode>,
     pub wmi: WmiStatus,
     pub hid: HidStatus,
     pub hardware: HardwareSnapshot,
@@ -47,13 +48,19 @@ pub async fn bootstrap(app: AppHandle) -> Result<BootstrapPayload, String> {
         let state = app.state::<AppState>();
         let gigabyte = state.gigabyte_wmi_present();
         let config = state.config.lock().clone();
+        let wmi = state.wmi.status();
+        let hid = state.rgb_status();
+        let hardware = state.cim.hardware(gigabyte);
+        // Read last: the calls above can take seconds during startup.
         let mode = *state.current_mode.lock();
+        let restoring = *state.restoring.lock();
         BootstrapPayload {
             config,
             mode,
-            wmi: state.wmi.status(),
-            hid: state.rgb_status(),
-            hardware: state.cim.hardware(gigabyte),
+            restoring,
+            wmi,
+            hid,
+            hardware,
             version: updater::current_version(),
             platform: std::env::consts::OS.to_string(),
         }
@@ -70,7 +77,12 @@ pub async fn get_telemetry(app: AppHandle) -> Result<TelemetrySnapshot, String> 
         }
         state.maybe_auto_switch_power_source();
         let mode = *state.current_mode.lock();
-        poll_telemetry(&state.wmi, mode)
+        let mut snapshot = poll_telemetry(&state.wmi, mode);
+        // The mode may have changed while the sensors were read.
+        snapshot.mode = *state.current_mode.lock();
+        snapshot.restoring = *state.restoring.lock();
+        snapshot.restore_error = state.restore_error.lock().clone();
+        snapshot
     })
     .await
 }

@@ -8,7 +8,12 @@ use crate::wmi_acpi::WmiClient;
 use parking_lot::Mutex;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::time::Instant;
+use std::time::{Duration, Instant};
+
+const RESTORE_TRIES: u32 = 4;
+const RESTORE_RETRY_WAIT: Duration = Duration::from_secs(1);
+/// How long an exit waits for a mode switch that is still running.
+const EXIT_WAIT: Duration = Duration::from_secs(10);
 
 pub struct AppState {
     pub config_dir: PathBuf,
@@ -16,6 +21,11 @@ pub struct AppState {
     pub wmi: WmiClient,
     pub cim: CimClient,
     pub current_mode: Mutex<PerfMode>,
+    /// Held for a whole mode switch, so two switches never mix their BIOS calls.
+    mode_switch: Mutex<()>,
+    /// Saved mode that startup still has to re-apply. Any other switch clears it.
+    pub restoring: Mutex<Option<PerfMode>>,
+    pub restore_error: Mutex<Option<String>>,
     pub window_visible: AtomicBool,
     pub last_tick: Mutex<Instant>,
     pub last_ac_online: Mutex<Option<bool>>,
@@ -26,6 +36,7 @@ pub struct AppState {
 impl AppState {
     pub fn new(config_dir: PathBuf) -> Self {
         let config = load_config(&config_dir);
+        let restoring = config.restore_mode_on_startup.then_some(config.last_mode);
         Self {
             config_dir,
             config: Mutex::new(config),
@@ -34,6 +45,9 @@ impl AppState {
             // The last exit left the BIOS in this mode. The saved mode is shown
             // only once `restore_startup_mode` has applied it.
             current_mode: Mutex::new(SAFE_EXIT_MODE),
+            mode_switch: Mutex::new(()),
+            restoring: Mutex::new(restoring),
+            restore_error: Mutex::new(None),
             window_visible: AtomicBool::new(true),
             last_tick: Mutex::new(Instant::now()),
             last_ac_online: Mutex::new(None),
@@ -55,14 +69,29 @@ impl AppState {
     /// Fails without changing the current or saved mode when the BIOS cannot be
     /// reached, so the app never shows a mode that was not applied.
     pub fn apply_mode(&self, mode: PerfMode) -> AppResult<()> {
+        // A new choice replaces a startup restore that has not finished yet.
+        *self.restoring.lock() = None;
+        *self.restore_error.lock() = None;
+        let _switch = self.mode_switch.lock();
+        if self.exiting.load(Ordering::SeqCst) {
+            // Too late for the BIOS, but the next launch can use the choice.
+            self.config.lock().last_mode = mode;
+            return self.persist();
+        }
+        self.switch_bios(mode)?;
+        self.config.lock().last_mode = mode;
+        self.persist()
+    }
+
+    /// Call only while holding `mode_switch`.
+    fn switch_bios(&self, mode: PerfMode) -> AppResult<()> {
         let status = self.wmi.status();
         if !status.connected {
             return Err(AppError::msg(status.message));
         }
         self.wmi.apply_mode(mode)?;
         *self.current_mode.lock() = mode;
-        self.config.lock().last_mode = mode;
-        self.persist()
+        Ok(())
     }
 
     pub fn maybe_auto_switch_power_source(&self) {
@@ -90,20 +119,51 @@ impl AppState {
         }
     }
 
+    /// Re-apply the saved mode after launch. WMI can be slow or not ready yet at
+    /// that point, so it tries again, and it stops when another mode is chosen.
+    /// It never writes the saved mode.
     pub fn restore_startup_mode(&self) {
-        let cfg = self.config.lock().clone();
-        if cfg.restore_mode_on_startup {
-            if let Err(err) = self.apply_mode(cfg.last_mode) {
-                log::warn!("startup mode restore failed: {err}");
+        let mut error = String::new();
+        for attempt in 0..RESTORE_TRIES {
+            if attempt > 0 {
+                std::thread::sleep(RESTORE_RETRY_WAIT);
+                if !self.wmi.status().connected {
+                    self.wmi.reconnect();
+                }
             }
+            let _switch = self.mode_switch.lock();
+            let Some(mode) = *self.restoring.lock() else {
+                return;
+            };
+            if self.exiting.load(Ordering::SeqCst) {
+                return;
+            }
+            match self.switch_bios(mode) {
+                Ok(()) => {
+                    *self.restoring.lock() = None;
+                    return;
+                }
+                Err(err) => error = err.to_string(),
+            }
+            // Waiting helps neither a missing driver nor missing rights.
+            if self.wmi.status().definition_missing || !crate::elevation::is_elevated() {
+                break;
+            }
+        }
+        if self.restoring.lock().take().is_some() {
+            log::warn!("startup mode restore failed: {error}");
+            *self.restore_error.lock() = Some(error);
         }
     }
 
     pub fn handle_resume(&self) {
         self.wmi.reconnect();
-        let mode = *self.current_mode.lock();
-        if let Err(err) = self.wmi.apply_mode(mode) {
-            log::warn!("resume mode re-apply failed: {err}");
+        {
+            let _switch = self.mode_switch.lock();
+            let mode = *self.current_mode.lock();
+            if let Err(err) = self.wmi.apply_mode(mode) {
+                log::warn!("resume mode re-apply failed: {err}");
+            }
         }
         self.restore_charge_limit();
         if self.color_cycle.is_running() {
@@ -133,6 +193,9 @@ impl AppState {
             return;
         }
         self.color_cycle.stop();
+        // Let a running switch finish first: it saves the mode the user chose,
+        // and its calls must not land after the return to Gaming.
+        let _switch = self.mode_switch.try_lock_for(EXIT_WAIT);
         if self.wmi.status().connected {
             if let Err(err) = self.wmi.apply_mode(SAFE_EXIT_MODE) {
                 log::warn!("safe exit restore to Gaming failed: {err}");
@@ -222,6 +285,41 @@ mod tests {
         let next = AppState::new(dir.clone());
         assert_eq!(next.config.lock().last_mode, PerfMode::Quiet);
         assert_eq!(*next.current_mode.lock(), SAFE_EXIT_MODE);
+        assert_eq!(*next.restoring.lock(), Some(PerfMode::Quiet));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn failed_restore_is_reported_and_keeps_the_saved_mode() {
+        let dir = std::env::temp_dir().join(format!("a16-restore-test-{}", std::process::id()));
+        let state = AppState::new(dir.clone());
+        if state.wmi.status().connected {
+            // Never switch modes on a real GIGABYTE laptop (or the Linux mock).
+            return;
+        }
+        state.config.lock().last_mode = PerfMode::Quiet;
+        *state.restoring.lock() = Some(PerfMode::Quiet);
+        state.restore_startup_mode();
+        assert_eq!(*state.restoring.lock(), None);
+        assert!(state.restore_error.lock().is_some());
+        assert_eq!(state.config.lock().last_mode, PerfMode::Quiet);
+        assert_eq!(*state.current_mode.lock(), SAFE_EXIT_MODE);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn choosing_a_mode_cancels_the_startup_restore() {
+        let dir = std::env::temp_dir().join(format!("a16-cancel-test-{}", std::process::id()));
+        let state = AppState::new(dir.clone());
+        if state.wmi.status().connected {
+            return;
+        }
+        *state.restoring.lock() = Some(PerfMode::Gaming);
+        let _ = state.apply_mode(PerfMode::Quiet);
+        assert_eq!(*state.restoring.lock(), None);
+        // The restore that was still waiting now has nothing left to do.
+        state.restore_startup_mode();
+        assert!(state.restore_error.lock().is_none());
         let _ = std::fs::remove_dir_all(dir);
     }
 }
