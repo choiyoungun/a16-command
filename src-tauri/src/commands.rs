@@ -82,6 +82,7 @@ pub async fn get_telemetry(app: AppHandle) -> Result<TelemetrySnapshot, String> 
         snapshot.mode = *state.current_mode.lock();
         snapshot.restoring = *state.restoring.lock();
         snapshot.restore_error = state.restore_error.lock().clone();
+        snapshot.game = state.games.lock().status();
         snapshot
     })
     .await

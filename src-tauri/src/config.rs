@@ -27,6 +27,12 @@ pub struct AppConfig {
     /// `None` means the app leaves the firmware setting alone.
     #[serde(default)]
     pub charge_limit: Option<u8>,
+    /// Switch to Gaming while a game runs.
+    #[serde(default)]
+    pub auto_game_mode: bool,
+    /// Programs the user added as games (full paths).
+    #[serde(default)]
+    pub game_paths: Vec<String>,
 }
 
 fn default_ac_mode() -> PerfMode {
@@ -50,6 +56,8 @@ impl Default for AppConfig {
             battery_mode: PerfMode::Quiet,
             rgb: None,
             charge_limit: None,
+            auto_game_mode: false,
+            game_paths: Vec::new(),
         }
     }
 }
@@ -121,6 +129,8 @@ mod tests {
             battery_mode: PerfMode::Normal,
             rgb: None,
             charge_limit: Some(80),
+            auto_game_mode: true,
+            game_paths: vec![r"D:\game.exe".into()],
         };
         save_config(&dir, &cfg).unwrap();
         let loaded = load_config(&dir);
@@ -132,6 +142,8 @@ mod tests {
         assert_eq!(loaded.ac_mode, PerfMode::Maximum);
         assert_eq!(loaded.battery_mode, PerfMode::Normal);
         assert_eq!(loaded.charge_limit, Some(80));
+        assert!(loaded.auto_game_mode);
+        assert_eq!(loaded.game_paths, cfg.game_paths);
         let _ = fs::remove_dir_all(dir);
     }
 
