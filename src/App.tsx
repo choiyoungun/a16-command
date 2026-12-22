@@ -15,6 +15,7 @@ import {
   type UpdateCheck,
   type WmiStatus,
 } from "./api";
+import { ChargeLimit } from "./components/ChargeLimit";
 import { Mouse } from "./components/Mouse";
 import { Catalog, Stabilization } from "./components/Maintenance";
 import { useLive } from "./components/useLive";
@@ -873,6 +874,9 @@ export default function App() {
                     : ""}
                 </p>
               </section>
+              {power.battery.hasBattery && hardware?.boardManufacturer?.toUpperCase().includes("GIGABYTE") && (
+                <ChargeLimit lang={lang} elevated={elevation?.elevated ?? false} />
+              )}
               <h2 className="section-title">{copy.plans}</h2>
               <div className="mode-pills">
                 {power.plans.map((plan) => (

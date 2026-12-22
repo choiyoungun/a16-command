@@ -1,4 +1,5 @@
 mod capabilities;
+mod charge;
 mod commands;
 mod config;
 mod diagnostics;
@@ -41,6 +42,8 @@ pub fn run() {
             display::get_display_refresh_rates,
             display::set_display_refresh_rate,
             capabilities::get_capabilities,
+            charge::get_charge_limit,
+            charge::set_charge_limit,
             elevation::get_elevation_status,
             elevation::relaunch_as_admin,
             elevation::install_no_uac_launcher,
@@ -103,6 +106,7 @@ pub fn run() {
                 .spawn(move || {
                     let state = restore_handle.state::<AppState>();
                     state.restore_startup_mode();
+                    state.restore_charge_limit();
                     state.restore_startup_rgb();
                 })
                 .ok();

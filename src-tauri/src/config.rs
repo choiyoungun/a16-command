@@ -23,6 +23,10 @@ pub struct AppConfig {
     /// Last keyboard RGB request (mode/color/brightness/speed), restored on startup.
     #[serde(default)]
     pub rgb: Option<crate::hid::RgbRequest>,
+    /// Battery charge limit in percent, re-applied on startup and resume.
+    /// `None` means the app leaves the firmware setting alone.
+    #[serde(default)]
+    pub charge_limit: Option<u8>,
 }
 
 fn default_ac_mode() -> PerfMode {
@@ -45,6 +49,7 @@ impl Default for AppConfig {
             ac_mode: PerfMode::Gaming,
             battery_mode: PerfMode::Quiet,
             rgb: None,
+            charge_limit: None,
         }
     }
 }
@@ -54,6 +59,9 @@ impl AppConfig {
         if self.language != "ko" && self.language != "en" {
             self.language = "ko".into();
         }
+        self.charge_limit = self
+            .charge_limit
+            .filter(|percent| crate::charge::is_valid_limit(*percent));
         self
     }
 }
@@ -112,6 +120,7 @@ mod tests {
             ac_mode: PerfMode::Maximum,
             battery_mode: PerfMode::Normal,
             rgb: None,
+            charge_limit: Some(80),
         };
         save_config(&dir, &cfg).unwrap();
         let loaded = load_config(&dir);
@@ -122,6 +131,7 @@ mod tests {
         assert!(loaded.auto_switch_on_power_source);
         assert_eq!(loaded.ac_mode, PerfMode::Maximum);
         assert_eq!(loaded.battery_mode, PerfMode::Normal);
+        assert_eq!(loaded.charge_limit, Some(80));
         let _ = fs::remove_dir_all(dir);
     }
 
@@ -153,6 +163,7 @@ mod tests {
         )
         .unwrap();
         assert!(load_config(&dir).rgb.is_none());
+        assert!(load_config(&dir).charge_limit.is_none());
         let _ = fs::remove_dir_all(dir);
     }
 }

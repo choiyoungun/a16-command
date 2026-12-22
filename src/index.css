@@ -675,6 +675,10 @@ input {
   color: var(--accent);
 }
 .nav button:hover,
+.pill:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
 .pill:hover {
   background: var(--accent-soft);
 }
