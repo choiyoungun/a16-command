@@ -17,6 +17,7 @@ import {
   type WmiStatus,
 } from "./api";
 import { ChargeLimit } from "./components/ChargeLimit";
+import { GameMode } from "./components/GameMode";
 import { Mouse } from "./components/Mouse";
 import { Catalog, Stabilization } from "./components/Maintenance";
 import { useLive } from "./components/useLive";
@@ -215,7 +216,7 @@ export default function App() {
       setUpdate(await api.checkUpdates());
     } catch {
       setUpdate({
-        currentVersion: "0.4.6",
+        currentVersion: "0.5.0",
         latestVersion: null,
         updateAvailable: false,
         notes: null,
@@ -493,7 +494,7 @@ export default function App() {
           <div data-tauri-drag-region>
             <strong>{copy.appName}</strong>
             <div>
-              <span>v0.4.6 · {copy.subtitle}</span>
+              <span>v0.5.0 · {copy.subtitle}</span>
             </div>
           </div>
           {caps?.gigabyteWmi && (
@@ -757,6 +758,13 @@ export default function App() {
                       {copy.restoreFailed} {telemetry.restoreError}
                     </p>
                   )}
+                  <GameMode
+                    lang={lang}
+                    config={config}
+                    game={telemetry?.game ?? null}
+                    modeLabel={modeLabel}
+                    onConfig={setConfig}
+                  />
                   <p className="footer-note">{copy.safety}</p>
                 </>
               )}{" "}
@@ -1122,7 +1130,7 @@ export default function App() {
           {tab === "hw" && hardware && (
             <>
               <button className="pill" onClick={() => void checkUpdates()}>
-                {copy.checkUpdate} · v{update?.currentVersion ?? "0.4.6"}
+                {copy.checkUpdate} · v{update?.currentVersion ?? "0.5.0"}
               </button>
               <h1 className="section-title">{copy.hwTitle}</h1>
               <div className="cards">

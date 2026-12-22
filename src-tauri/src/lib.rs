@@ -11,6 +11,7 @@ mod maintenance;
 mod elevation;
 mod encoding;
 mod error;
+mod games;
 mod hardware;
 mod hid;
 mod modes;
@@ -44,6 +45,8 @@ pub fn run() {
             capabilities::get_capabilities,
             charge::get_charge_limit,
             charge::set_charge_limit,
+            games::list_open_programs,
+            games::set_game_mode,
             elevation::get_elevation_status,
             elevation::relaunch_as_admin,
             elevation::install_no_uac_launcher,
@@ -152,5 +155,6 @@ fn spawn_resume_watch(app: tauri::AppHandle) {
             state.handle_resume();
         }
         state.maybe_auto_switch_power_source();
+        state.maybe_auto_switch_game();
     });
 }

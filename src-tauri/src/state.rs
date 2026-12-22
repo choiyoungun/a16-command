@@ -1,5 +1,6 @@
 use crate::config::{load_config, save_config, AppConfig};
 use crate::error::{AppError, AppResult};
+use crate::games::{Action, GameWatch};
 use crate::hid::{apply_rgb, hid_status, HidStatus, RgbRequest};
 use crate::modes::{PerfMode, SAFE_EXIT_MODE};
 use crate::hardware::CimClient;
@@ -26,6 +27,7 @@ pub struct AppState {
     /// Saved mode that startup still has to re-apply. Any other switch clears it.
     pub restoring: Mutex<Option<PerfMode>>,
     pub restore_error: Mutex<Option<String>>,
+    pub games: Mutex<GameWatch>,
     pub window_visible: AtomicBool,
     pub last_tick: Mutex<Instant>,
     pub last_ac_online: Mutex<Option<bool>>,
@@ -48,6 +50,7 @@ impl AppState {
             mode_switch: Mutex::new(()),
             restoring: Mutex::new(restoring),
             restore_error: Mutex::new(None),
+            games: Mutex::new(GameWatch::default()),
             window_visible: AtomicBool::new(true),
             last_tick: Mutex::new(Instant::now()),
             last_ac_online: Mutex::new(None),
@@ -69,6 +72,10 @@ impl AppState {
     /// Fails without changing the current or saved mode when the BIOS cannot be
     /// reached, so the app never shows a mode that was not applied.
     pub fn apply_mode(&self, mode: PerfMode) -> AppResult<()> {
+        self.switch_and_save(mode, true)
+    }
+
+    fn switch_and_save(&self, mode: PerfMode, by_user: bool) -> AppResult<()> {
         // A new choice replaces a startup restore that has not finished yet.
         *self.restoring.lock() = None;
         *self.restore_error.lock() = None;
@@ -79,6 +86,9 @@ impl AppState {
             return self.persist();
         }
         self.switch_bios(mode)?;
+        if by_user {
+            self.games.lock().user_chose_mode();
+        }
         self.config.lock().last_mode = mode;
         self.persist()
     }
@@ -114,8 +124,57 @@ impl AppState {
         } else {
             cfg.battery_mode
         };
-        if let Err(err) = self.apply_mode(mode) {
+        // A running game keeps Gaming; the new mode follows when it ends.
+        let deferred = self.games.lock().change_return(mode);
+        let result = if deferred {
+            self.config.lock().last_mode = mode;
+            self.persist()
+        } else {
+            self.switch_and_save(mode, false)
+        };
+        if let Err(err) = result {
             log::warn!("AC/battery auto-switch failed: {err}");
+        }
+    }
+
+    /// Switch to Gaming while a game runs and back afterwards. The saved mode is
+    /// not touched, so an exit during a game does not lose it. A failed switch is
+    /// tried again on the next tick.
+    pub fn maybe_auto_switch_game(&self) {
+        let (enabled, paths) = {
+            let cfg = self.config.lock();
+            (cfg.auto_game_mode, cfg.game_paths.clone())
+        };
+        {
+            let mut games = self.games.lock();
+            let found = if enabled { games.find(&paths) } else { None };
+            games.set_game(found);
+        }
+        if self.restoring.lock().is_some() {
+            return;
+        }
+        let current = *self.current_mode.lock();
+        if self.games.lock().decide(current) == Action::Nothing {
+            return;
+        }
+        let _switch = self.mode_switch.lock();
+        if self.exiting.load(Ordering::SeqCst) {
+            return;
+        }
+        // Decide again: the mode may have changed while waiting.
+        let current = *self.current_mode.lock();
+        let action = self.games.lock().decide(current);
+        let result = match action {
+            Action::Nothing => Ok(()),
+            Action::Boost => self
+                .switch_bios(PerfMode::Gaming)
+                .map(|()| self.games.lock().boosted_from(current)),
+            Action::Return(mode) => self
+                .switch_bios(mode)
+                .map(|()| self.games.lock().returned()),
+        };
+        if let Err(err) = result {
+            log::warn!("game auto-switch failed: {err}");
         }
     }
 

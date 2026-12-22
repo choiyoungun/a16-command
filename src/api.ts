@@ -21,6 +21,19 @@ export interface AppConfig {
   batteryMode: PerfMode;
   rgb?: RgbRequest | null;
   chargeLimit?: number | null;
+  autoGameMode?: boolean;
+  gamePaths?: string[];
+}
+
+export interface GameStatus {
+  name: string;
+  returnTo: PerfMode | null;
+}
+
+export interface OpenProgram {
+  name: string;
+  title: string;
+  path: string;
 }
 
 export interface ChargeLimitStatus {
@@ -71,6 +84,7 @@ export interface TelemetrySnapshot {
   mode?: PerfMode;
   restoring?: PerfMode | null;
   restoreError?: string | null;
+  game?: GameStatus | null;
   cpuTempC: number | null;
   gpuTempC: number | null;
   cpuFanRpm: number | null;
@@ -300,6 +314,9 @@ export const api = {
   elevation: () => invoke<ElevationStatus>("get_elevation_status"),
   chargeLimit: () => invoke<ChargeLimitStatus>("get_charge_limit"),
   setChargeLimit: (percent: number) => invoke<ChargeLimitStatus>("set_charge_limit", { percent }),
+  openPrograms: () => invoke<OpenProgram[]>("list_open_programs"),
+  setGameMode: (enabled: boolean, paths: string[]) =>
+    invoke<AppConfig>("set_game_mode", { enabled, paths }),
   relaunchAsAdmin: () => invoke<void>("relaunch_as_admin"),
   installNoUacLauncher: () => invoke<ElevationStatus>("install_no_uac_launcher"),
   removeNoUacLauncher: () => invoke<ElevationStatus>("remove_no_uac_launcher"),

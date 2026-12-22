@@ -9,6 +9,7 @@ pub struct TelemetrySnapshot {
     /// Saved mode that startup is still re-applying.
     pub restoring: Option<crate::modes::PerfMode>,
     pub restore_error: Option<String>,
+    pub game: Option<crate::games::GameStatus>,
     pub cpu_temp_c: Option<u32>,
     pub gpu_temp_c: Option<u32>,
     pub cpu_fan_rpm: Option<u32>,
@@ -36,6 +37,7 @@ pub fn poll_telemetry(wmi: &WmiClient, mode: crate::modes::PerfMode) -> Telemetr
         mode,
         restoring: None,
         restore_error: None,
+        game: None,
         cpu_temp_c,
         gpu_temp_c,
         cpu_fan_rpm,
