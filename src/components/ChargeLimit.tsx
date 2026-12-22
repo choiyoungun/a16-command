@@ -4,7 +4,15 @@ import { t, type Lang } from "../i18n";
 
 const LIMITS = [60, 80, 100];
 
-export function ChargeLimit({ lang, elevated }: { lang: Lang; elevated: boolean }) {
+export function ChargeLimit({
+  lang,
+  elevated,
+  definitionMissing,
+}: {
+  lang: Lang;
+  elevated: boolean;
+  definitionMissing: boolean;
+}) {
   const copy = t(lang);
   const [status, setStatus] = useState<ChargeLimitStatus | null>(null);
   const [busy, setBusy] = useState(false);
@@ -64,9 +72,11 @@ export function ChargeLimit({ lang, elevated }: { lang: Lang; elevated: boolean 
             ? copy.applying
             : status.available
               ? `${copy.chargeNow}: ${shown}`
-              : elevated
-                ? copy.chargeUnsupported
-                : copy.chargeAdmin}
+              : definitionMissing
+                ? copy.wmiMissing
+                : elevated
+                  ? copy.chargeUnsupported
+                  : copy.chargeAdmin}
         </p>
       )}
       {problem && <p className="elevation-error">{problem}</p>}

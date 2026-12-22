@@ -144,6 +144,7 @@ mod tests {
                 connected: self.connected,
                 instance: self.connected.then(|| "ACPI\\PNP0C14\\DCK_0".to_string()),
                 mock: false,
+                definition_missing: false,
                 message: if self.connected {
                     "root\\WMI ACPI\\PNP0C14\\DCK_0".into()
                 } else {
