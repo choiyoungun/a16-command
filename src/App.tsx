@@ -8,6 +8,7 @@ import {
   type DriverCenterSnapshot,
   type HardwareSnapshot,
   type HidStatus,
+  type PendingUpdatesSnapshot,
   type PerfMode,
   type PowerSnapshot,
   type RgbMode,
@@ -87,6 +88,9 @@ export default function App() {
   const diagSeq = useRef(0);
   const [power, setPower] = useState<PowerSnapshot | null>(null);
   const [drivers, setDrivers] = useState<DriverCenterSnapshot | null>(null);
+  const [pending, setPending] = useState<PendingUpdatesSnapshot | null>(null);
+  const [pendingLoading, setPendingLoading] = useState(false);
+  const pendingBusy = useRef(false);
   const [update, setUpdate] = useState<UpdateCheck | null>(null);
   const [busy, setBusy] = useState(false);
   const [elevation, setElevation] = useState<ElevationStatus | null>(null);
@@ -313,6 +317,22 @@ export default function App() {
     }
   };
 
+  // The Windows Update search is slow, so it loads apart from the driver list
+  // and never runs twice at the same time.
+  const loadPending = async () => {
+    if (pendingBusy.current) return;
+    pendingBusy.current = true;
+    setPendingLoading(true);
+    try {
+      setPending(await api.pendingUpdates());
+    } catch (err) {
+      setPending({ items: [], error: preview ? null : String(err) });
+    } finally {
+      pendingBusy.current = false;
+      setPendingLoading(false);
+    }
+  };
+
   const loadDiag = async () => {
     const token = ++diagSeq.current;
     setDiagLoading(true);
@@ -357,6 +377,7 @@ export default function App() {
       void refreshTelemetry();
     }
     if (tab === "hw" && caps?.driverCenter) {
+      void loadPending();
       void api
         .drivers()
         .then(setDrivers)
@@ -367,8 +388,6 @@ export default function App() {
               hardware: mockHardware(),
               gpuDriver: "572.16",
               drivers: [],
-              pending: [],
-              pendingError: null,
               links: [
                 { id: "nvidia", label: "NVIDIA GeForce Drivers", url: "https://www.nvidia.com/Download/index.aspx" },
               ],
@@ -1146,12 +1165,13 @@ export default function App() {
                 </div>
                 <button
                   className="pill"
-                  onClick={() =>
+                  onClick={() => {
+                    void loadPending();
                     void api
                       .drivers()
                       .then(setDrivers)
-                      .catch(() => undefined)
-                  }
+                      .catch(() => undefined);
+                  }}
                 >
                   {copy.refresh}
                 </button>
@@ -1160,7 +1180,7 @@ export default function App() {
               <section className="panel">
                 <p>
                   {copy.bios}: {drivers?.hardware.biosVersion ?? hardware?.biosVersion ?? "—"} · {copy.driver}:{" "}
-                  {drivers?.gpuDriver ?? "—"}
+                  {drivers?.gpuDriver ?? telemetry?.gpu.driverVersion ?? "—"}
                 </p>
                 <div className="driver-grid">
                   {(drivers?.drivers ?? []).map((row) => (
@@ -1176,12 +1196,16 @@ export default function App() {
               </section>
               <section className="panel">
                 <h3>{copy.pending}</h3>
-                {(drivers?.pending.length ?? 0) === 0 ? (
+                {pendingLoading || !pending ? (
+                  <p className="section-hint">{copy.pendingLoading}</p>
+                ) : pending.error !== null ? (
+                  <p className="section-hint">{copy.pendingFailed}</p>
+                ) : pending.items.length === 0 ? (
                   <p className="section-hint">{copy.noPending}</p>
                 ) : (
                   <ul>
-                    {drivers?.pending.map((item) => (
-                      <li key={item.title}>
+                    {pending.items.map((item, index) => (
+                      <li key={`${index}-${item.title}`}>
                         {item.kind}: {item.title}
                       </li>
                     ))}
