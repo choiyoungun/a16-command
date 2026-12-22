@@ -14,7 +14,7 @@
 - Read-only diagnostics for extra BIOS FB06 WMI getters
 - Frameless dark window, system tray, single instance, close-to-tray
 - Re-applies the last mode after startup and after sleep/hibernate resume
-- Restores **Gaming** on clean exit so fans are never left in Maximum or Quiet
+- Restores **Gaming** on clean exit so fans are never left in Maximum or Quiet, and re-applies your last mode on the next launch
 - v0.2.0: gauges, sparkline, power options, desktop/NVIDIA support, driver center, GitHub Releases auto-update
 
 ## Safety / 안전
