@@ -74,6 +74,7 @@ pub fn run() {
             commands::set_gpu_power_limit,
             commands::reset_gpu_power_limit,
             commands::get_drivers,
+            commands::get_pending_updates,
             maintenance::get_net_stabilize_status,
             maintenance::apply_net_stabilize,
             maintenance::scan_catalog_drivers,

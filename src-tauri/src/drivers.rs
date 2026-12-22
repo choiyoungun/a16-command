@@ -25,26 +25,35 @@ pub struct DriverCenterSnapshot {
     pub hardware: HardwareSnapshot,
     pub gpu_driver: Option<String>,
     pub drivers: Vec<SignedDriver>,
-    pub pending: Vec<PendingUpdate>,
-    pub pending_error: Option<String>,
     pub links: Vec<VendorLink>,
     pub mock: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PendingUpdatesSnapshot {
+    pub items: Vec<PendingUpdate>,
+    pub error: Option<String>,
 }
 
 pub fn scan(cim: &CimClient, gigabyte_wmi: bool) -> DriverCenterSnapshot {
     let hardware = cim.hardware(gigabyte_wmi);
     let gpu = query_gpu();
     let drivers = cim.signed_drivers();
-    let (pending, pending_error) = scan_windows_updates();
     DriverCenterSnapshot {
         links: vendor_links(&hardware, gpu.name.as_deref()),
         gpu_driver: gpu.driver_version,
         hardware,
         drivers,
-        pending,
-        pending_error,
         mock: cfg!(not(windows)),
     }
+}
+
+/// The Windows Update search can take 30 seconds or more, so it is a separate
+/// scan: the installed driver list must not wait for it.
+pub fn pending_updates() -> PendingUpdatesSnapshot {
+    let (items, error) = scan_windows_updates();
+    PendingUpdatesSnapshot { items, error }
 }
 
 pub fn vendor_links(hardware: &HardwareSnapshot, gpu_name: Option<&str>) -> Vec<VendorLink> {
