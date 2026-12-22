@@ -125,6 +125,7 @@ export default function App() {
   const [mouse, setMouse] = useState<MouseStatus | null>(null);
   const [startup, setStartup] = useState(false);
   const [failed, setFailed] = useState(false);
+  const [modeError, setModeError] = useState<string | null>(null);
   const live = useLive();
   useEffect(() => {
     if (preview) return;
@@ -211,7 +212,7 @@ export default function App() {
       setUpdate(await api.checkUpdates());
     } catch {
       setUpdate({
-        currentVersion: "0.4.3",
+        currentVersion: "0.4.4",
         latestVersion: null,
         updateAvailable: false,
         notes: null,
@@ -251,7 +252,7 @@ export default function App() {
           setFailed(true);
           return;
         }
-        setWmi({ connected: true, instance: "MOCK\\A16", mock: true, message: "browser preview" });
+        setWmi({ connected: true, instance: "MOCK\\A16", mock: true, definitionMissing: false, message: "browser preview" });
         setHid({
           connected: true,
           vendorId: 0x0414,
@@ -349,7 +350,7 @@ export default function App() {
         return;
       }
       setDiag({
-        wmi: { connected: true, instance: "MOCK\\A16", mock: true, message: "browser preview" },
+        wmi: { connected: true, instance: "MOCK\\A16", mock: true, definitionMissing: false, message: "browser preview" },
         getters: ["GetChargePolicy", "GetAutoFanStatus"].map((method, index) => ({
           method,
           value: index,
@@ -398,12 +399,15 @@ export default function App() {
     }
   }, [tab, refreshTelemetry, caps?.powerOptions, caps?.driverCenter]);
 
+  const gigabyteBoard = hardware?.boardManufacturer?.toUpperCase().includes("GIGABYTE") ?? false;
+
   const applyMode = async (next: PerfMode) => {
     setBusy(true);
+    setModeError(null);
     try {
       setMode(preview ? next : await api.setMode(next));
-    } catch {
-      setFailed(true);
+    } catch (err) {
+      setModeError(`${copy.modeFailed} ${String(err)}`);
     } finally {
       setBusy(false);
     }
@@ -478,7 +482,7 @@ export default function App() {
           <div data-tauri-drag-region>
             <strong>{copy.appName}</strong>
             <div>
-              <span>v0.4.3 · {copy.subtitle}</span>
+              <span>v0.4.4 · {copy.subtitle}</span>
             </div>
           </div>
           {caps?.gigabyteWmi && <span className="mode-badge">{modeLabel[mode]}</span>}
@@ -615,6 +619,14 @@ export default function App() {
                   {elevError && <span className="elevation-error">{elevError}</span>}
                 </section>
               )}
+              {caps?.deviceKind === "laptop" && gigabyteBoard && wmi?.definitionMissing && (
+                <section className="elevation-banner">
+                  <div>
+                    <strong>{copy.wmiMissingTitle}</strong>
+                    <p>{copy.wmiMissing}</p>
+                  </div>
+                </section>
+              )}
               <div className="gauge-grid">
                 {(preview || telemetry?.cpuTempC != null) && (
                   <Gauge label={copy.cpuTemp} value={telemetry?.cpuTempC ?? null} max={100} unit={copy.unitC} />
@@ -721,6 +733,7 @@ export default function App() {
                       </button>
                     ))}
                   </div>
+                  {modeError && <p className="elevation-error">{modeError}</p>}
                   <p className="footer-note">{copy.safety}</p>
                 </>
               )}{" "}
@@ -893,8 +906,12 @@ export default function App() {
                     : ""}
                 </p>
               </section>
-              {power.battery.hasBattery && hardware?.boardManufacturer?.toUpperCase().includes("GIGABYTE") && (
-                <ChargeLimit lang={lang} elevated={elevation?.elevated ?? false} />
+              {power.battery.hasBattery && gigabyteBoard && (
+                <ChargeLimit
+                  lang={lang}
+                  elevated={elevation?.elevated ?? false}
+                  definitionMissing={wmi?.definitionMissing ?? false}
+                />
               )}
               <h2 className="section-title">{copy.plans}</h2>
               <div className="mode-pills">
@@ -1082,7 +1099,7 @@ export default function App() {
           {tab === "hw" && hardware && (
             <>
               <button className="pill" onClick={() => void checkUpdates()}>
-                {copy.checkUpdate} · v{update?.currentVersion ?? "0.4.3"}
+                {copy.checkUpdate} · v{update?.currentVersion ?? "0.4.4"}
               </button>
               <h1 className="section-title">{copy.hwTitle}</h1>
               <div className="cards">

@@ -14,6 +14,10 @@ pub struct WmiStatus {
     pub connected: bool,
     pub instance: Option<String>,
     pub mock: bool,
+    /// Windows has no `GB_WMIACPI_*` class at all: the GIGABYTE `acpimof.dll`
+    /// is not registered (removing GIGABYTE Control Center can take it along).
+    /// Administrator rights do not help in that case.
+    pub definition_missing: bool,
     pub message: String,
 }
 
@@ -85,6 +89,7 @@ impl WmiClient {
                     connected: false,
                     instance: None,
                     mock: false,
+                    definition_missing: false,
                     message: err,
                 })
         }
@@ -172,6 +177,7 @@ impl MockWmi {
             connected: true,
             instance: Some("MOCK\\A16".into()),
             mock: true,
+            definition_missing: false,
             message: "Linux mock WMI (no hardware I/O)".into(),
         }
     }
@@ -207,15 +213,29 @@ mod windows_impl {
     use serde::Deserialize;
     use std::collections::HashMap;
     use std::sync::mpsc::Receiver;
-    use wmi::{Variant, WMIConnection};
+    use wmi::{Variant, WMIConnection, WMIError};
 
     const GET_CLASS: &str = "GB_WMIACPI_Get";
     const SET_CLASS: &str = "GB_WMIACPI_Set";
     const PREFERRED_INSTANCE: &str = r"ACPI\PNP0C14\DCK_0";
 
+    /// `WBEM_E_NOT_FOUND` and `WBEM_E_INVALID_CLASS`.
+    const CLASS_MISSING: [u32; 2] = [0x8004_1002, 0x8004_1010];
+
     enum Session {
         Live(LiveWmi),
-        Disconnected(String),
+        Disconnected(ConnectError),
+    }
+
+    struct ConnectError {
+        message: String,
+        definition_missing: bool,
+    }
+
+    impl From<String> for ConnectError {
+        fn from(message: String) -> Self {
+            Self { message, definition_missing: false }
+        }
     }
 
     struct LiveWmi {
@@ -282,13 +302,15 @@ mod windows_impl {
                     connected: true,
                     instance: Some(live.instance.clone()),
                     mock: false,
+                    definition_missing: false,
                     message: format!("root\\WMI {}", live.instance),
                 },
                 Self::Disconnected(err) => WmiStatus {
                     connected: false,
                     instance: None,
                     mock: false,
-                    message: err.clone(),
+                    definition_missing: err.definition_missing,
+                    message: err.message.clone(),
                 },
             }
         }
@@ -296,20 +318,20 @@ mod windows_impl {
         fn get_u32(&self, method: &str) -> Result<u32, String> {
             match self {
                 Self::Live(live) => live.get_u32(method),
-                Self::Disconnected(err) => Err(err.clone()),
+                Self::Disconnected(err) => Err(err.message.clone()),
             }
         }
 
         fn set_u8(&self, method: &str, data: u8) -> Result<(), String> {
             match self {
                 Self::Live(live) => live.set_u8(method, data),
-                Self::Disconnected(err) => Err(err.clone()),
+                Self::Disconnected(err) => Err(err.message.clone()),
             }
         }
     }
 
     impl LiveWmi {
-        fn connect() -> Result<Self, String> {
+        fn connect() -> Result<Self, ConnectError> {
             let con = WMIConnection::with_namespace_path("ROOT\\WMI")
                 .map_err(|e| format!("failed to open ROOT\\WMI: {e}"))?;
             let instance = find_instance(&con, GET_CLASS)?;
@@ -331,12 +353,19 @@ mod windows_impl {
         }
     }
 
-    fn find_instance(con: &WMIConnection, class: &str) -> Result<String, String> {
+    fn is_class_missing(err: &WMIError) -> bool {
+        matches!(err, WMIError::HResultError { hres } if CLASS_MISSING.contains(&(*hres as u32)))
+    }
+
+    fn find_instance(con: &WMIConnection, class: &str) -> Result<String, ConnectError> {
         let rows: Vec<InstanceRow> = con
             .raw_query(format!("SELECT InstanceName FROM {class}"))
-            .map_err(|e| format!("query {class} failed: {e}"))?;
+            .map_err(|e| ConnectError {
+                definition_missing: is_class_missing(&e),
+                message: format!("query {class} failed: {e}"),
+            })?;
         if rows.is_empty() {
-            return Err(format!("{class} has no instances"));
+            return Err(format!("{class} has no instances").into());
         }
         if let Some(row) = rows
             .iter()
@@ -441,6 +470,27 @@ mod windows_impl {
             Variant::I4(v) => Some(*v as u32),
             Variant::I8(v) => Some(*v as u32),
             _ => None,
+        }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn tells_a_missing_class_from_access_denied() {
+            let error = |code: u32| WMIError::HResultError { hres: code as i32 };
+            assert!(is_class_missing(&error(0x8004_1010)));
+            assert!(is_class_missing(&error(0x8004_1002)));
+            assert!(!is_class_missing(&error(0x8004_1003)));
+        }
+
+        #[test]
+        fn reports_a_class_that_windows_does_not_have() {
+            init_com_on_worker();
+            let con = WMIConnection::with_namespace_path("ROOT\\WMI").unwrap();
+            let err = find_instance(&con, "A16_NoSuchClass").unwrap_err();
+            assert!(err.definition_missing, "{}", err.message);
         }
     }
 }

@@ -34,6 +34,7 @@ export interface WmiStatus {
   connected: boolean;
   instance: string | null;
   mock: boolean;
+  definitionMissing: boolean;
   message: string;
 }
 

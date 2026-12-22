@@ -1,5 +1,5 @@
 use crate::config::{load_config, save_config, AppConfig};
-use crate::error::AppResult;
+use crate::error::{AppError, AppResult};
 use crate::hid::{apply_rgb, hid_status, HidStatus, RgbRequest};
 use crate::modes::{PerfMode, SAFE_EXIT_MODE};
 use crate::hardware::CimClient;
@@ -51,10 +51,14 @@ impl AppState {
         status.connected && !status.mock
     }
 
+    /// Fails without changing the current or saved mode when the BIOS cannot be
+    /// reached, so the app never shows a mode that was not applied.
     pub fn apply_mode(&self, mode: PerfMode) -> AppResult<()> {
-        if self.wmi.status().connected {
-            self.wmi.apply_mode(mode)?;
+        let status = self.wmi.status();
+        if !status.connected {
+            return Err(AppError::msg(status.message));
         }
+        self.wmi.apply_mode(mode)?;
         *self.current_mode.lock() = mode;
         self.config.lock().last_mode = mode;
         self.persist()
@@ -183,5 +187,21 @@ mod tests {
     #[test]
     fn app_state_is_send_sync() {
         assert_send_sync::<AppState>();
+    }
+
+    #[test]
+    fn mode_is_kept_when_it_cannot_be_applied() {
+        let dir = std::env::temp_dir().join(format!("a16-mode-test-{}", std::process::id()));
+        let state = AppState::new(dir.clone());
+        if state.wmi.status().connected {
+            // Never switch modes on a real GIGABYTE laptop (or the Linux mock).
+            return;
+        }
+        let before = *state.current_mode.lock();
+        let other = if before == PerfMode::Quiet { PerfMode::Maximum } else { PerfMode::Quiet };
+        assert!(state.apply_mode(other).is_err());
+        assert_eq!(*state.current_mode.lock(), before);
+        assert_eq!(state.config.lock().last_mode, before);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
