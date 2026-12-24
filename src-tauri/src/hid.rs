@@ -12,18 +12,36 @@ pub enum RgbMode {
     Static,
     Breathing,
     Wave,
-    /// Software HSV color cycle driven through the HID LampArray interface.
+    /// Cycle to Candle are drawn by the app (`rgb_effects.rs`).
     Cycle,
+    Duo,
+    Heartbeat,
+    Aurora,
+    Sunset,
+    Ocean,
+    Forest,
+    Candle,
     Off,
 }
 
 impl RgbMode {
     pub fn effect_id(self) -> u8 {
         match self {
-            Self::Static | Self::Off | Self::Cycle => 0x01,
             Self::Breathing => 0x02,
             Self::Wave => 0x03,
+            _ => 0x01,
         }
+    }
+
+    /// Wave and Off are left to the keyboard firmware. All other modes are
+    /// drawn by the app, because the firmware only knows 8 fixed colors.
+    pub fn is_software(self) -> bool {
+        !matches!(self, Self::Wave | Self::Off)
+    }
+
+    /// Modes the firmware can show by itself, at least approximately.
+    pub fn has_firmware_version(self) -> bool {
+        matches!(self, Self::Static | Self::Breathing | Self::Wave | Self::Off)
     }
 }
 
@@ -34,10 +52,17 @@ pub struct RgbRequest {
     pub red: u8,
     pub green: u8,
     pub blue: u8,
-    /// 0-100 percent. Values 0-4 are treated as discrete levels and scaled.
+    /// 0-100 percent.
     pub brightness: u8,
     /// 1 (fastest) ..= 10 (slowest)
     pub speed: u8,
+    /// Second color of the two-color effect.
+    #[serde(default = "default_second")]
+    pub second: [u8; 3],
+}
+
+fn default_second() -> [u8; 3] {
+    [168, 85, 247]
 }
 
 impl Default for RgbRequest {
@@ -49,6 +74,7 @@ impl Default for RgbRequest {
             blue: 255,
             brightness: 80,
             speed: 5,
+            second: default_second(),
         }
     }
 }
@@ -78,11 +104,7 @@ pub fn build_feature_report(body: [u8; 8]) -> [u8; REPORT_LEN] {
 }
 
 pub fn map_brightness(value: u8) -> u8 {
-    if value <= 4 {
-        value.saturating_mul(25)
-    } else {
-        value.min(100)
-    }
+    value.min(100)
 }
 
 pub fn map_speed(value: u8) -> u8 {
@@ -258,10 +280,9 @@ mod tests {
     }
 
     #[test]
-    fn brightness_maps_levels_and_percent() {
+    fn brightness_is_a_plain_percentage() {
         assert_eq!(map_brightness(0), 0);
-        assert_eq!(map_brightness(4), 100);
-        assert_eq!(map_brightness(2), 50);
+        assert_eq!(map_brightness(4), 4);
         assert_eq!(map_brightness(80), 80);
         assert_eq!(map_brightness(200), 100);
     }

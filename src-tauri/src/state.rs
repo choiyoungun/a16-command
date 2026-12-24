@@ -231,7 +231,7 @@ impl AppState {
             self.color_cycle.stop();
             if let Some(req) = saved {
                 if let Err(err) = self.color_cycle.start(&req) {
-                    log::warn!("resume color cycle restart failed: {err}");
+                    log::warn!("resume keyboard lighting restart failed: {err}");
                 }
             }
         }
@@ -251,7 +251,16 @@ impl AppState {
         if self.exiting.swap(true, Ordering::SeqCst) {
             return;
         }
-        self.color_cycle.stop();
+        // Leave the closest firmware effect behind, since nothing draws anymore.
+        let lighting = self.config.lock().rgb.clone();
+        match lighting {
+            Some(req) if self.color_cycle.is_running() && req.mode.has_firmware_version() => {
+                if let Err(err) = self.hand_back_to_firmware(&req) {
+                    log::warn!("exit keyboard lighting failed: {err}");
+                }
+            }
+            _ => self.color_cycle.stop(),
+        }
         // Let a running switch finish first: it saves the mode the user chose,
         // and its calls must not land after the return to Gaming.
         let _switch = self.mode_switch.try_lock_for(EXIT_WAIT);
@@ -265,34 +274,44 @@ impl AppState {
     }
 
     pub fn set_rgb(&self, req: RgbRequest) -> Result<HidStatus, String> {
-        let status = if req.mode == crate::hid::RgbMode::Cycle {
-            self.color_cycle.start(&req)?;
-            let mut status = hid_status();
-            status.message = "Color cycle running (HID LampArray)".into();
-            status
-        } else {
-            let was_cycling = self.color_cycle.is_running();
-            self.color_cycle.stop();
-            if was_cycling {
-                // Give the keyboard a moment to settle back into autonomous mode.
-                std::thread::sleep(std::time::Duration::from_millis(30));
+        let status = if req.mode.is_software() {
+            match self.color_cycle.start(&req) {
+                Ok(()) => {
+                    let mut status = hid_status();
+                    status.message = format!("{:?} running (HID LampArray)", req.mode);
+                    status
+                }
+                // Keyboards without LampArray still get the firmware version.
+                Err(_) if req.mode.has_firmware_version() => apply_rgb(&req)?,
+                Err(err) => return Err(err),
             }
-            apply_rgb(&req)?
+        } else {
+            self.hand_back_to_firmware(&req)?
         };
         self.config.lock().rgb = Some(req);
         let _ = self.persist();
         Ok(status)
     }
 
-    /// Resume a persisted color cycle after launch. Other RGB modes are left
+    /// Stop drawing and let the keyboard firmware show `req`.
+    fn hand_back_to_firmware(&self, req: &RgbRequest) -> Result<HidStatus, String> {
+        if self.color_cycle.is_running() {
+            // Prepare the firmware first, so its old effect does not flash up.
+            let _ = apply_rgb(req);
+            self.color_cycle.stop();
+            // Give the keyboard a moment to settle back into autonomous mode.
+            std::thread::sleep(std::time::Duration::from_millis(30));
+        }
+        apply_rgb(req)
+    }
+
+    /// Resume the saved app-drawn lighting after launch. Wave and Off are left
     /// to the keyboard firmware, which keeps its last state.
     pub fn restore_startup_rgb(&self) {
         let saved = self.config.lock().rgb.clone();
-        if let Some(req) = saved {
-            if req.mode == crate::hid::RgbMode::Cycle {
-                if let Err(err) = self.color_cycle.start(&req) {
-                    log::warn!("startup color cycle restore failed: {err}");
-                }
+        if let Some(req) = saved.filter(|req| req.mode.is_software()) {
+            if let Err(err) = self.color_cycle.start(&req) {
+                log::warn!("startup keyboard lighting restore failed: {err}");
             }
         }
     }

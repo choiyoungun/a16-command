@@ -1,34 +1,61 @@
+import { useEffect, useRef } from "react";
 import type { RgbMode } from "../api";
+import { hexToRgb, periodSecs, sample } from "../rgbEffects";
+
+// Key widths per row, in key units.
+const ROWS = [
+  [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2],
+  [1.5, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1.5],
+  [1.8, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2.2],
+  [2.3, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 2.7],
+  [1.3, 1.2, 1.2, 6, 1.2, 1.1, 1, 1, 1],
+];
 
 export function KeyboardPreview({
   mode,
   speed,
   color,
+  second,
   brightness,
 }: {
-  speed: number;
   mode: RgbMode;
+  speed: number;
   color: string;
+  second: string;
   brightness: number;
 }) {
-  const glow = mode === "off" ? 0 : brightness / 100;
+  const deck = useRef<HTMLDivElement>(null);
+  const cycles = useRef(0);
+
+  // The keyboard is a single light zone, so the whole deck shares one color.
+  useEffect(() => {
+    let frame = 0;
+    let last = performance.now();
+    const still = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    const first = hexToRgb(color);
+    const other = hexToRgb(second);
+    const draw = (now: number) => {
+      if (!still) cycles.current += Math.min(0.1, Math.max(0, now - last) / 1000) / periodSecs(mode, speed);
+      last = now;
+      const [rgb, level] = sample(mode, first, other, cycles.current);
+      deck.current?.style.setProperty("--kb", `rgb(${rgb.map(Math.round).join(" ")})`);
+      deck.current?.style.setProperty("--glow", String((level * brightness) / 100));
+      if (!still && mode !== "static" && mode !== "off") frame = requestAnimationFrame(draw);
+    };
+    draw(last);
+    return () => cancelAnimationFrame(frame);
+  }, [mode, speed, color, second, brightness]);
+
   return (
-    <div className={`kb-deck mode-${mode}`} style={{ ["--kb" as string]: color, ["--glow" as string]: String(glow) }}>
+    <div ref={deck} className="kb-deck" aria-hidden="true">
       <div className="kb-underglow" />
-      <div className="kb-keys">
-        {Array.from({ length: 55 }, (_, i) => (
-          <span
-            key={i}
-            style={{
-              animationDuration: mode === "cycle" ? 6 + speed * 1.2 + "s" : 4 - speed * 0.32 + "s",
-              animationDelay:
-                mode === "cycle"
-                  ? "0s"
-                  : mode === "wave" ? (-(12 - (i % 12)) * (4 - speed * 0.32)) / 12 + "s" : "0s",
-            }}
-          />
-        ))}
-      </div>
+      {ROWS.map((row, y) => (
+        <div key={y} className="kb-row">
+          {row.map((width, x) => (
+            <span key={x} style={{ flexGrow: width }} />
+          ))}
+        </div>
+      ))}
     </div>
   );
 }
