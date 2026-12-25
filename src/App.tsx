@@ -24,9 +24,10 @@ import { useLive } from "./components/useLive";
 import type { Capabilities, DisplayInfo, ElevationStatus, MouseStatus } from "./api";
 const preview = !("__TAURI_INTERNALS__" in window);
 import { Gauge } from "./components/Gauge";
-import { KeyboardPreview } from "./components/KeyboardPreview";
+import { Lighting, type LightingState } from "./components/Lighting";
 import { Sparkline, type Sample } from "./components/Sparkline";
 import { driverLabel, t, type Lang } from "./i18n";
+import { hexToRgb, rgbToHex } from "./rgbEffects";
 
 function currentWindow(): Window | null {
   try {
@@ -40,15 +41,6 @@ type Tab = "perf" | "rgb" | "power" | "hw" | "mouse" | "diag";
 
 const PRESETS = ["#38bdf8", "#ffffff", "#ef4444", "#22c55e", "#3b82f6", "#a855f7", "#f59e0b", "#f97316"];
 const MODES: PerfMode[] = ["quiet", "normal", "gaming", "maximum"];
-
-function hexToRgb(hex: string) {
-  const raw = hex.replace("#", "");
-  return {
-    red: Number.parseInt(raw.slice(0, 2), 16),
-    green: Number.parseInt(raw.slice(2, 4), 16),
-    blue: Number.parseInt(raw.slice(4, 6), 16),
-  };
-}
 
 function fmt(value: number | null | undefined, digits = 0) {
   if (value === null || value === undefined || Number.isNaN(value)) return "—";
@@ -101,6 +93,7 @@ export default function App() {
   const [maximized, setMaximized] = useState(false);
   const [rgbMode, setRgbMode] = useState<RgbMode>("static");
   const [color, setColor] = useState("#38bdf8");
+  const [secondColor, setSecondColor] = useState("#a855f7");
   const [brightness, setBrightness] = useState(80);
   const [speed, setSpeed] = useState(5);
   const [gpuLimit, setGpuLimit] = useState(85);
@@ -216,7 +209,7 @@ export default function App() {
       setUpdate(await api.checkUpdates());
     } catch {
       setUpdate({
-        currentVersion: "0.5.0",
+        currentVersion: "0.6.0",
         latestVersion: null,
         updateAvailable: false,
         notes: null,
@@ -243,9 +236,8 @@ export default function App() {
           setBrightness(boot.config.rgb.brightness);
           setSpeed(boot.config.rgb.speed);
           const { red, green, blue } = boot.config.rgb;
-          setColor(
-            "#" + [red, green, blue].map((v) => v.toString(16).padStart(2, "0")).join(""),
-          );
+          setColor(rgbToHex([red, green, blue]));
+          if (boot.config.rgb.second) setSecondColor(rgbToHex(boot.config.rgb.second));
         }
         setWmi(boot.wmi);
         setHid(boot.hid);
@@ -431,20 +423,27 @@ export default function App() {
     }
   };
 
-  function lighting(
-    patch: Partial<{ mode: RgbMode; color: string; brightness: number; speed: number }>,
-    picker = false,
-  ) {
-    const next = { mode: rgbMode, color, brightness, speed, ...patch };
+  function lighting(patch: Partial<LightingState>, picker = false) {
+    const next = { mode: rgbMode, color, second: secondColor, brightness, speed, ...patch };
     setRgbMode(next.mode);
     setColor(next.color);
+    setSecondColor(next.second);
     setBrightness(next.brightness);
     setSpeed(next.speed);
+    const [red, green, blue] = hexToRgb(next.color);
     if (!preview)
       live.send(
         () =>
           api
-            .setRgb({ mode: next.mode, ...hexToRgb(next.color), brightness: next.brightness, speed: next.speed })
+            .setRgb({
+              mode: next.mode,
+              red,
+              green,
+              blue,
+              brightness: next.brightness,
+              speed: next.speed,
+              second: hexToRgb(next.second),
+            })
             .then(setHid),
         picker,
       );
@@ -494,7 +493,7 @@ export default function App() {
           <div data-tauri-drag-region>
             <strong>{copy.appName}</strong>
             <div>
-              <span>v0.5.0 · {copy.subtitle}</span>
+              <span>v0.6.0 · {copy.subtitle}</span>
             </div>
           </div>
           {caps?.gigabyteWmi && (
@@ -772,78 +771,12 @@ export default function App() {
           )}
 
           {tab === "rgb" && (
-            <>
-              <h1 className="section-title">{copy.rgbTitle}</h1>
-              <p className="section-hint">{copy.rgbHint}</p>
-              <div className="rgb-layout">
-                <section className="panel">
-                  <div className="mode-pills">
-                    {(["static", "breathing", "wave", "cycle", "off"] as const).map((id) => (
-                      <button
-                        key={id}
-                        className={`pill ${rgbMode === id ? "active" : ""}`}
-                        onClick={() => lighting({ mode: id })}
-                      >
-                        {copy[id]}
-                      </button>
-                    ))}
-                  </div>
-                  {rgbMode === "cycle" && <small className="sync cycle-hint">{copy.cycleHint}</small>}
-                  <div className={`field ${rgbMode === "cycle" || rgbMode === "off" ? "disabled" : ""}`}>
-                    <label>
-                      <span>{copy.color}</span>
-                      <span>{color}</span>
-                    </label>
-                    <input
-                        type="color"
-                        value={color}
-                        disabled={rgbMode === "cycle" || rgbMode === "off"}
-                        onChange={(e) => lighting({ color: e.target.value }, true)}
-                      />
-                  </div>
-                  <div className={`presets ${rgbMode === "cycle" || rgbMode === "off" ? "disabled" : ""}`}>
-                    {PRESETS.map((preset) => (
-                      <button
-                        key={preset}
-                        className="swatch"
-                        style={{ background: preset }}
-                        onClick={() => lighting({ color: preset })}
-                      />
-                    ))}
-                  </div>
-                  <div className="field">
-                    <label>
-                      <span>{copy.brightness}</span>
-                      <span>{brightness}%</span>
-                    </label>
-                    <input
-                      type="range"
-                      min={0}
-                      max={100}
-                      value={brightness}
-                      onChange={(e) => lighting({ brightness: +e.target.value })}
-                    />
-                  </div>
-                  <div className="field">
-                    <label>
-                      <span>{copy.speed}</span>
-                      <span>{speed}</span>
-                    </label>
-                    <input
-                      type="range"
-                      min={1}
-                      max={10}
-                      value={speed}
-                      onChange={(e) => lighting({ speed: +e.target.value })}
-                    />
-                  </div>
-                  <small className="sync">{live.status === "pending" ? "…" : live.status && copy[live.status]}</small>
-                </section>
-                <section className="panel">
-                  <KeyboardPreview speed={speed} mode={rgbMode} color={color} brightness={brightness} />
-                </section>
-              </div>
-            </>
+            <Lighting
+              lang={lang}
+              state={{ mode: rgbMode, color, second: secondColor, brightness, speed }}
+              status={live.status === "pending" ? "…" : live.status ? copy[live.status] : ""}
+              onChange={lighting}
+            />
           )}
 
           {tab === "power" && <Stabilization lang={lang} />}
@@ -1130,7 +1063,7 @@ export default function App() {
           {tab === "hw" && hardware && (
             <>
               <button className="pill" onClick={() => void checkUpdates()}>
-                {copy.checkUpdate} · v{update?.currentVersion ?? "0.5.0"}
+                {copy.checkUpdate} · v{update?.currentVersion ?? "0.6.0"}
               </button>
               <h1 className="section-title">{copy.hwTitle}</h1>
               <div className="cards">

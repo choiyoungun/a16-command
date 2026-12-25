@@ -20,6 +20,7 @@ mod power;
 mod process;
 mod razer_mouse;
 mod rgb_cycle;
+mod rgb_effects;
 mod state;
 mod telemetry;
 mod tray;

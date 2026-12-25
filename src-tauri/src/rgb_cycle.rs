@@ -1,15 +1,17 @@
-//! Software keyboard color cycle (`색 순환` / Color Cycle).
+//! Draws keyboard lighting effects (`rgb_effects.rs`) from a background thread.
 //!
 //! The A16 CVH keyboard (`0414:8104`) is a single RGB zone. Its firmware
 //! effect report on usage page FF01 only offers Static, Breathing and Wave
-//! with an 8-color palette, so there is no verified native smooth color
-//! cycle. Instead a low-CPU background thread steps the hue and writes full
-//! RGB through the keyboard's standard Microsoft HID LampArray interface
-//! (usage page 0x59, LampRangeUpdate feature report), the same host-driven
-//! path used by the community A16 Linux keyboard tools. No EC, WMI or
-//! firmware-effect commands are involved.
+//! with an 8-color palette, so exact colors and smooth effects go through the
+//! keyboard's standard Microsoft HID LampArray interface (usage page 0x59,
+//! LampRangeUpdate feature report). The keyboard reports a minimum update
+//! interval of 0.1 ms and takes about 1 ms per write, so 30 updates per second
+//! are well within its limits. No EC, WMI or firmware-effect commands here.
 
-use crate::hid::{map_brightness, RgbRequest};
+use crate::hid::{RgbMode, RgbRequest};
+use crate::rgb_effects::{
+    blends_colors, is_animated, led_duty, mix, period_secs, sample, to_bytes, Color,
+};
 use parking_lot::{Condvar, Mutex};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -20,46 +22,14 @@ pub const LAMP_USAGE_PAGE: u16 = 0x59;
 const LAMP_RANGE_REPORT_ID: u8 = 0x05;
 const LAMP_CONTROL_REPORT_ID: u8 = 0x06;
 const LAMP_UPDATE_COMPLETE: u8 = 0x01;
-/// Frame interval bounds (ms). Speed 1 (fastest) .. 10 (slowest).
-const MIN_STEP_MS: u64 = 80;
-const MAX_STEP_MS: u64 = 200;
-
-/// Convert HSV (hue in degrees, s/v in 0..=1) to 8-bit RGB.
-pub fn hsv_to_rgb(hue: f32, saturation: f32, value: f32) -> (u8, u8, u8) {
-    let h = hue.rem_euclid(360.0) / 60.0;
-    let s = saturation.clamp(0.0, 1.0);
-    let v = value.clamp(0.0, 1.0);
-    let c = v * s;
-    let x = c * (1.0 - (h.rem_euclid(2.0) - 1.0).abs());
-    let m = v - c;
-    let (r, g, b) = match h as u32 {
-        0 => (c, x, 0.0),
-        1 => (x, c, 0.0),
-        2 => (0.0, c, x),
-        3 => (0.0, x, c),
-        4 => (x, 0.0, c),
-        _ => (c, 0.0, x),
-    };
-    let to_u8 = |f: f32| ((f + m) * 255.0).round().clamp(0.0, 255.0) as u8;
-    (to_u8(r), to_u8(g), to_u8(b))
-}
-
-/// Milliseconds between frames: 80 ms at speed 1 up to 200 ms at speed 10.
-pub fn step_interval_ms(speed: u8) -> u64 {
-    let speed = u64::from(speed.clamp(1, 10));
-    MIN_STEP_MS + (MAX_STEP_MS - MIN_STEP_MS) * (speed - 1) / 9
-}
-
-/// Seconds for one full hue rotation: ~6 s at speed 1 up to ~33 s at speed 10.
-pub fn cycle_period_secs(speed: u8) -> f32 {
-    let speed = f32::from(speed.clamp(1, 10));
-    6.0 + (speed - 1.0) * 3.0
-}
-
-/// Hue (degrees) at `elapsed` seconds for the given speed.
-pub fn hue_at(elapsed_secs: f32, speed: u8) -> f32 {
-    (elapsed_secs / cycle_period_secs(speed) * 360.0).rem_euclid(360.0)
-}
+/// Fixed frame time for every speed, so slow effects are as smooth as fast ones.
+const FRAME: Duration = Duration::from_millis(30);
+/// Wait between checks while the color does not change.
+const IDLE: Duration = Duration::from_millis(500);
+/// Resend an unchanged color this often, in case something else changed it.
+const KEEP_ALIVE: Duration = Duration::from_secs(2);
+/// Crossfade when the effect, color or brightness changes.
+const FADE_SECS: f64 = 0.35;
 
 /// LampArray LampRangeUpdateReport (report 0x05): set every lamp to one RGBA.
 pub fn lamp_range_report(red: u8, green: u8, blue: u8) -> [u8; 10] {
@@ -82,21 +52,14 @@ pub fn lamp_control_report(autonomous: bool) -> [u8; 2] {
     [LAMP_CONTROL_REPORT_ID, u8::from(autonomous)]
 }
 
-/// Scale an RGB triple by 0-100 brightness.
-pub fn scale_brightness(rgb: (u8, u8, u8), brightness: u8) -> (u8, u8, u8) {
-    let pct = u16::from(map_brightness(brightness));
-    let s = |c: u8| ((u16::from(c) * pct + 50) / 100) as u8;
-    (s(rgb.0), s(rgb.1), s(rgb.2))
-}
-
-#[derive(Clone, Copy)]
-struct CycleParams {
-    brightness: u8,
-    speed: u8,
+#[derive(Clone)]
+struct Params {
+    request: RgbRequest,
+    version: u64,
 }
 
 pub struct ColorCycle {
-    params: Arc<Mutex<CycleParams>>,
+    params: Arc<Mutex<Params>>,
     running: Arc<AtomicBool>,
     generation: Arc<AtomicU64>,
     wake: Arc<(Mutex<()>, Condvar)>,
@@ -112,9 +75,9 @@ impl Default for ColorCycle {
 impl ColorCycle {
     pub fn new() -> Self {
         Self {
-            params: Arc::new(Mutex::new(CycleParams {
-                brightness: 80,
-                speed: 5,
+            params: Arc::new(Mutex::new(Params {
+                request: RgbRequest::default(),
+                version: 0,
             })),
             running: Arc::new(AtomicBool::new(false)),
             generation: Arc::new(AtomicU64::new(0)),
@@ -127,17 +90,19 @@ impl ColorCycle {
         self.running.load(Ordering::SeqCst)
     }
 
-    /// Start (or re-parameterize) the cycle.
+    /// Start an effect, or fade to it if another one is already running.
     pub fn start(&self, req: &RgbRequest) -> Result<(), String> {
-        if !lamp_array_present() {
+        // Looking the device up is slow, so skip it while sliders are dragged.
+        if !self.is_running() && !lamp_array_present() {
             return Err("Keyboard LampArray interface (0414:8104, usage page 0059) was not found".into());
         }
-        *self.params.lock() = CycleParams {
-            brightness: req.brightness,
-            speed: req.speed,
-        };
+        {
+            let mut params = self.params.lock();
+            params.request = req.clone();
+            params.version += 1;
+        }
         if self.running.swap(true, Ordering::SeqCst) {
-            self.wake.1.notify_all();
+            self.notify();
             return Ok(());
         }
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -146,7 +111,7 @@ impl ColorCycle {
         let current = Arc::clone(&self.generation);
         let wake = Arc::clone(&self.wake);
         let handle = std::thread::Builder::new()
-            .name("a16-color-cycle".into())
+            .name("a16-keyboard-rgb".into())
             .spawn(move || run_loop(generation, params, running, current, wake))
             .map_err(|e| {
                 self.running.store(false, Ordering::SeqCst);
@@ -158,13 +123,20 @@ impl ColorCycle {
         Ok(())
     }
 
-    /// Stop the cycle and wait for the worker to hand control back.
+    /// Taking the lock first means the worker cannot miss this between its last
+    /// check and going to sleep.
+    fn notify(&self) {
+        let _guard = self.wake.0.lock();
+        self.wake.1.notify_all();
+    }
+
+    /// Stop drawing and wait for the worker to hand control back.
     pub fn stop(&self) {
         if !self.running.swap(false, Ordering::SeqCst) {
             return;
         }
         self.generation.fetch_add(1, Ordering::SeqCst);
-        self.wake.1.notify_all();
+        self.notify();
         if let Some(handle) = self.worker.lock().take() {
             let _ = handle.join();
         }
@@ -173,7 +145,7 @@ impl ColorCycle {
 
 fn run_loop(
     generation: u64,
-    params: Arc<Mutex<CycleParams>>,
+    params: Arc<Mutex<Params>>,
     running: Arc<AtomicBool>,
     current: Arc<AtomicU64>,
     wake: Arc<(Mutex<()>, Condvar)>,
@@ -181,7 +153,7 @@ fn run_loop(
     let mut lamp = match LampArray::open() {
         Ok(lamp) => lamp,
         Err(err) => {
-            log::warn!("color cycle: {err}");
+            log::warn!("keyboard rgb: {err}");
             if current.load(Ordering::SeqCst) == generation {
                 running.store(false, Ordering::SeqCst);
             }
@@ -189,38 +161,101 @@ fn run_loop(
         }
     };
     if let Err(err) = lamp.set_autonomous(false) {
-        log::warn!("color cycle: host mode failed: {err}");
+        log::warn!("keyboard rgb: host mode failed: {err}");
     }
-    let started = Instant::now();
     let mut failures = 0u32;
+    let mut painter = Painter::new(params.lock().clone());
+    let mut last_frame = Instant::now();
+    let mut last_sent: Option<([u8; 3], Instant)> = None;
     let alive = || running.load(Ordering::SeqCst) && current.load(Ordering::SeqCst) == generation;
     while alive() {
-        let p = *params.lock();
-        let hue = hue_at(started.elapsed().as_secs_f32(), p.speed);
-        let (r, g, b) = scale_brightness(hsv_to_rgb(hue, 1.0, 1.0), p.brightness);
-        match lamp.set_color(r, g, b) {
-            Ok(()) => failures = 0,
-            Err(err) => {
-                failures += 1;
-                if failures >= 5 {
-                    log::warn!("color cycle stopped after repeated HID errors: {err}");
-                    break;
+        let now = Instant::now();
+        // Cap the step so a stall or sleep does not make the effect jump.
+        let elapsed = now.duration_since(last_frame).as_secs_f64().min(0.1);
+        last_frame = now;
+        let latest = params.lock().clone();
+        let color = to_bytes(painter.next(&latest, elapsed));
+        let due = last_sent.map_or(true, |(sent, at)| sent != color || now.duration_since(at) >= KEEP_ALIVE);
+        if due {
+            match lamp.set_color(color[0], color[1], color[2]) {
+                Ok(()) => {
+                    failures = 0;
+                    last_sent = Some((color, now));
+                }
+                Err(err) => {
+                    failures += 1;
+                    if failures >= 5 {
+                        log::warn!("keyboard rgb stopped after repeated HID errors: {err}");
+                        break;
+                    }
                 }
             }
         }
-        let wait = Duration::from_millis(step_interval_ms(p.speed));
+        let wait = if painter.is_moving() { FRAME } else { IDLE };
         let mut guard = wake.0.lock();
-        if alive() {
+        // A change that arrived while drawing must not wait for the next tick.
+        if alive() && params.lock().version == latest.version {
             wake.1.wait_for(&mut guard, wait);
         }
     }
     // Return the keyboard to firmware/autonomous control so the vendor FF01
     // effects (Static/Breathing/Wave) and Fn shortcuts behave as before.
     if let Err(err) = lamp.set_autonomous(true) {
-        log::warn!("color cycle: restoring autonomous mode failed: {err}");
+        log::warn!("keyboard rgb: restoring autonomous mode failed: {err}");
     }
     if current.load(Ordering::SeqCst) == generation {
         running.store(false, Ordering::SeqCst);
+    }
+}
+
+/// Tracks the running effect and fades from the color on screen to a new one.
+struct Painter {
+    version: u64,
+    mode: RgbMode,
+    cycles: f64,
+    shown: Color,
+    fade_from: Color,
+    fade_elapsed: f64,
+}
+
+impl Painter {
+    fn new(params: Params) -> Self {
+        Self {
+            version: params.version,
+            mode: params.request.mode,
+            cycles: 0.0,
+            shown: [0.0; 3],
+            fade_from: [0.0; 3],
+            fade_elapsed: 0.0,
+        }
+    }
+
+    fn next(&mut self, params: &Params, mut elapsed: f64) -> Color {
+        let req = &params.request;
+        if params.version != self.version {
+            self.version = params.version;
+            self.fade_from = self.shown;
+            self.fade_elapsed = 0.0;
+            // The worker may have been resting: start the fade with one frame.
+            elapsed = elapsed.min(FRAME.as_secs_f64());
+            if req.mode != self.mode {
+                self.mode = req.mode;
+                self.cycles = 0.0;
+            }
+        }
+        // Accumulating laps keeps the color in place when the speed changes.
+        self.cycles += elapsed / period_secs(req.mode, req.speed);
+        self.fade_elapsed += elapsed;
+        let (color, level) = sample(req, self.cycles);
+        let target = led_duty(color, level, req.brightness, blends_colors(req.mode));
+        // Fast start, soft landing: the color keeps up while a slider moves.
+        let left = (1.0 - self.fade_elapsed / FADE_SECS).max(0.0);
+        self.shown = mix(self.fade_from, target, 1.0 - left * left);
+        self.shown
+    }
+
+    fn is_moving(&self) -> bool {
+        is_animated(self.mode) || self.fade_elapsed < FADE_SECS
     }
 }
 
@@ -278,36 +313,42 @@ impl LampArray {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::hid::RgbMode;
 
-    #[test]
-    fn hsv_primary_and_secondary_hues() {
-        assert_eq!(hsv_to_rgb(0.0, 1.0, 1.0), (255, 0, 0));
-        assert_eq!(hsv_to_rgb(60.0, 1.0, 1.0), (255, 255, 0));
-        assert_eq!(hsv_to_rgb(120.0, 1.0, 1.0), (0, 255, 0));
-        assert_eq!(hsv_to_rgb(180.0, 1.0, 1.0), (0, 255, 255));
-        assert_eq!(hsv_to_rgb(240.0, 1.0, 1.0), (0, 0, 255));
-        assert_eq!(hsv_to_rgb(300.0, 1.0, 1.0), (255, 0, 255));
-        assert_eq!(hsv_to_rgb(360.0, 1.0, 1.0), (255, 0, 0));
-        assert_eq!(hsv_to_rgb(-60.0, 1.0, 1.0), (255, 0, 255));
-        assert_eq!(hsv_to_rgb(30.0, 1.0, 1.0), (255, 128, 0));
-        assert_eq!(hsv_to_rgb(200.0, 0.0, 1.0), (255, 255, 255));
-        assert_eq!(hsv_to_rgb(200.0, 1.0, 0.0), (0, 0, 0));
+    fn params(version: u64, mode: RgbMode, speed: u8) -> Params {
+        Params {
+            request: RgbRequest { mode, red: 255, green: 0, blue: 0, brightness: 100, speed, ..RgbRequest::default() },
+            version,
+        }
     }
 
     #[test]
-    fn speed_maps_to_safe_intervals_and_periods() {
-        assert_eq!(step_interval_ms(1), 80);
-        assert_eq!(step_interval_ms(10), 200);
-        assert_eq!(step_interval_ms(0), 80);
-        assert_eq!(step_interval_ms(99), 200);
-        for s in 1..=10 {
-            let ms = step_interval_ms(s);
-            assert!((80..=200).contains(&ms));
+    fn static_color_fades_in_then_rests() {
+        let p = params(1, RgbMode::Static, 5);
+        let mut painter = Painter::new(p.clone());
+        assert!(painter.next(&p, 0.03)[0] < 0.2);
+        for _ in 0..20 {
+            painter.next(&p, 0.03);
         }
-        assert!(cycle_period_secs(1) < cycle_period_secs(10));
-        assert!((hue_at(cycle_period_secs(5), 5)).abs() < 0.01);
-        assert!((hue_at(cycle_period_secs(5) / 2.0, 5) - 180.0).abs() < 0.01);
+        assert_eq!(to_bytes(painter.next(&p, 0.03)), [255, 0, 0]);
+        assert!(!painter.is_moving());
+    }
+
+    #[test]
+    fn changing_speed_or_effect_never_jumps() {
+        let mut painter = Painter::new(params(1, RgbMode::Cycle, 1));
+        let mut before: Color = [0.0; 3];
+        for n in 0..900 {
+            let p = match n / 300 {
+                0 => params(1, RgbMode::Cycle, 1),
+                1 => params(2, RgbMode::Cycle, 10),
+                _ => params(3, RgbMode::Aurora, 5),
+            };
+            let after = painter.next(&p, 0.03);
+            for i in 0..3 {
+                assert!((after[i] - before[i]).abs() < 0.2, "jump at frame {n}");
+            }
+            before = after;
+        }
     }
 
     #[test]
@@ -318,8 +359,6 @@ mod tests {
         );
         assert_eq!(lamp_control_report(false), [0x06, 0x00]);
         assert_eq!(lamp_control_report(true), [0x06, 0x01]);
-        assert_eq!(scale_brightness((200, 100, 50), 50), (100, 50, 25));
-        assert_eq!(scale_brightness((200, 100, 50), 0), (0, 0, 0));
     }
 
     #[test]
@@ -337,5 +376,7 @@ mod tests {
             serde_json::from_str(&serde_json::to_string(&req).unwrap()).unwrap();
         assert_eq!(round.mode, RgbMode::Cycle);
         assert_eq!(round.brightness, 70);
+        // Settings saved before v0.6.0 have no second color.
+        assert_eq!(req.second, RgbRequest::default().second);
     }
 }

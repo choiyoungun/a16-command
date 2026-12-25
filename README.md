@@ -9,7 +9,7 @@
 - Korean default UI with instant KR / EN toggle
 - Four verified performance modes: Quiet, Normal, Gaming, Maximum
 - Live CPU/GPU temperatures, fan RPM, and NVIDIA power telemetry
-- Keyboard RGB: Static, Breathing, Wave, Off, brightness, speed
+- Keyboard RGB in any color: Static, Breathing, Heartbeat, Two colors, Rainbow, Aurora, Sunset, Ocean, Forest, Candle, built-in Wave, Off
 - Battery charge limit (60 / 80 / 100%) through the BIOS `SetChargePolicy` / `SetChargeStop` methods
 - Read-only diagnostics for extra BIOS FB06 WMI getters
 - Frameless dark window, system tray, single instance, close-to-tray
@@ -34,7 +34,7 @@
 | --- | --- |
 | ACPI WMI | `root\WMI`, instance `ACPI\PNP0C14\DCK_0` |
 | GPU telemetry | `nvidia-smi` with `CREATE_NO_WINDOW` |
-| Keyboard RGB | USB HID `0414:8104` (fallback `8105`), usage page `0xFF01`, 9-byte feature report |
+| Keyboard RGB | USB HID `0414:8104` (fallback `8105`): LampArray usage page `0x59` for app-drawn effects, usage page `0xFF01` 9-byte feature report for Wave and Off |
 
 ## Build / 빌드
 

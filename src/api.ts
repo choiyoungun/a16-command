@@ -8,7 +8,19 @@ export interface ElevationStatus {
 
 
 export type PerfMode = "quiet" | "normal" | "gaming" | "maximum";
-export type RgbMode = "static" | "breathing" | "wave" | "cycle" | "off";
+export type RgbMode =
+  | "static"
+  | "breathing"
+  | "heartbeat"
+  | "duo"
+  | "cycle"
+  | "aurora"
+  | "sunset"
+  | "ocean"
+  | "forest"
+  | "candle"
+  | "wave"
+  | "off";
 
 export interface AppConfig {
   autostart: boolean;
@@ -183,6 +195,7 @@ export interface RgbRequest {
   blue: number;
   brightness: number;
   speed: number;
+  second?: [number, number, number];
 }
 
 export const emptyGpu = (): GpuTelemetry => ({
