@@ -209,7 +209,7 @@ export default function App() {
       setUpdate(await api.checkUpdates());
     } catch {
       setUpdate({
-        currentVersion: "0.5.0",
+        currentVersion: "0.6.0",
         latestVersion: null,
         updateAvailable: false,
         notes: null,
@@ -493,7 +493,7 @@ export default function App() {
           <div data-tauri-drag-region>
             <strong>{copy.appName}</strong>
             <div>
-              <span>v0.5.0 · {copy.subtitle}</span>
+              <span>v0.6.0 · {copy.subtitle}</span>
             </div>
           </div>
           {caps?.gigabyteWmi && (
@@ -1063,7 +1063,7 @@ export default function App() {
           {tab === "hw" && hardware && (
             <>
               <button className="pill" onClick={() => void checkUpdates()}>
-                {copy.checkUpdate} · v{update?.currentVersion ?? "0.5.0"}
+                {copy.checkUpdate} · v{update?.currentVersion ?? "0.6.0"}
               </button>
               <h1 className="section-title">{copy.hwTitle}</h1>
               <div className="cards">
